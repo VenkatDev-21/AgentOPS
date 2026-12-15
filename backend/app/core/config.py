@@ -13,6 +13,8 @@ from typing import Literal
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.github_private_key import is_valid_github_private_key
+
 INSECURE_SECRET = "dev-only-insecure-secret-change-in-production"
 
 
@@ -118,7 +120,8 @@ class Settings(BaseSettings):
     github_app_slug: str | None = None
     github_app_client_id: str | None = None
     github_app_client_secret: str | None = None
-    # PEM private key. Newlines may be literal or escaped as \\n.
+    # RSA PEM private key. Literal newlines, escaped \\n, quoted values and
+    # whitespace-collapsed single-line values are normalized before parsing.
     github_app_private_key: str | None = None
     github_webhook_secret: str | None = None
     github_api_base: str = "https://api.github.com"
@@ -204,11 +207,16 @@ class Settings(BaseSettings):
         return bool(self.llm_api_key and self.llm_api_key.strip())
 
     @property
+    def github_private_key_valid(self) -> bool:
+        """True only when the configured value is a parseable RSA private key."""
+        return is_valid_github_private_key(self.github_app_private_key)
+
+    @property
     def github_configured(self) -> bool:
-        """True only when every value needed for App authentication exists."""
+        """True only when App authentication has usable credentials."""
         return bool(
             self.github_app_id
-            and self.github_app_private_key
+            and self.github_private_key_valid
             and self.github_webhook_secret
         )
 
@@ -216,7 +224,9 @@ class Settings(BaseSettings):
     def github_missing_settings(self) -> list[str]:
         required = {
             "GITHUB_APP_ID": self.github_app_id,
-            "GITHUB_APP_PRIVATE_KEY": self.github_app_private_key,
+            "GITHUB_APP_PRIVATE_KEY": (
+                self.github_app_private_key if self.github_private_key_valid else None
+            ),
             "GITHUB_WEBHOOK_SECRET": self.github_webhook_secret,
             "GITHUB_APP_SLUG": self.github_app_slug,
         }

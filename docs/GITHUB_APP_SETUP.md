@@ -49,7 +49,7 @@ are passed through from the root `.env`):
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `GITHUB_APP_ID` | yes | numeric App ID; issuer of the App JWT |
-| `GITHUB_APP_PRIVATE_KEY` | yes | PEM text; literal newlines or `\n` escapes both accepted |
+| `GITHUB_APP_PRIVATE_KEY` | yes | RSA PEM private key; literal newlines, `\n` escapes, quoted values and whitespace-collapsed single-line values are normalized |
 | `GITHUB_WEBHOOK_SECRET` | yes | the webhook secret from step 1; deliveries without a valid `X-Hub-Signature-256` are rejected |
 | `GITHUB_APP_SLUG` | yes* | builds the "Install" button URL; `*` required for the install flow, not for webhook processing |
 | `GITHUB_APP_CLIENT_ID` | no | reserved for future OAuth |
@@ -58,8 +58,11 @@ are passed through from the root `.env`):
 | `GITHUB_OAUTH_BASE` | no | override only for GitHub Enterprise Server |
 
 The deployment reports itself **configured** only when `GITHUB_APP_ID`,
-`GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET` are all set (`Settings.github_configured`).
-`GET /api/v1/code/github/status` lists exactly which names are missing.
+`GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET` are all set and the private
+key parses as an RSA PEM key (`Settings.github_configured`).
+`GET /api/v1/code/github/status` lists exactly which names are missing or need
+correction. A malformed key is reported as a configuration problem (HTTP 503),
+not an unhandled server error.
 
 ## 3. Connect an installation (admin)
 

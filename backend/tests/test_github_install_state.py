@@ -12,6 +12,8 @@ from datetime import timedelta
 
 import jwt
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.core.config import settings
 from app.core.errors import AuthenticationError, ConflictError
@@ -172,7 +174,17 @@ def test_installation_cannot_be_claimed_by_two_organizations(demo_accounts, db, 
             }
 
     monkeypatch.setattr(settings, "github_app_id", "123", raising=False)
-    monkeypatch.setattr(settings, "github_app_private_key", "fake-key", raising=False)
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    monkeypatch.setattr(
+        settings,
+        "github_app_private_key",
+        private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("utf-8"),
+        raising=False,
+    )
     monkeypatch.setattr(settings, "github_webhook_secret", "whsec", raising=False)
 
     admin = _admin(db, demo_accounts)
