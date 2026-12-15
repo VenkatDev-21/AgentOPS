@@ -1,0 +1,63 @@
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---------- Local databases ----------
+*.db
+*.sqlite
+*.sqlite3
+# pg_dump output taken before the free Render database expires
+*.dump
+backend/data/
+backend/uploads/
+backend/storage/
+
+# ---------- Node / frontend ----------
+node_modules/
+dist/
+dist-ssr/
+.vite/
+.vercel/
+*.tsbuildinfo
+*.local
+coverage/
+
+# ---------- Secrets / env ----------
+.env
+.env.*
+!.env.example
+
+# ---------- Audit output that can hold live credential material ----------
+# The probe scripts in .audit/ mint tokens and post real credentials; their
+# output must never be committable. The reports and probe sources are kept.
+.audit/stranger_token.txt
+.audit/*_token.txt
+.audit/login_*.json
+.audit/logs/
+.audit/*.err
+# Local probe environment: throwaway signing key, webhook secret and an
+# absolute SQLite path for this machine. Generated, never shared.
+.audit/env.ps1
+
+# ---------- Editors / OS ----------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# ---------- Logs ----------
+*.log
+logs/
+
+# Local audit evidence, Qoder workspace and browser-tool artifacts
+.audit/
+.qoder/
+.playwright-mcp/

@@ -1,0 +1,151 @@
+# ---------------------------------------------------------------------------
+# AgentOps Intelligence - full stack (PostgreSQL + FastAPI + nginx/React)
+#
+#   docker compose up --build      ->  http://localhost:8080
+#
+# Copy this file to `.env` to override any value. Never commit a real `.env`.
+# ---------------------------------------------------------------------------
+name: agentops
+
+# Shared environment for the API container and the scan worker container.
+x-backend-environment: &backend-env
+  # development keeps /docs and the demo seed; production refuses both unless
+  # SECRET_KEY is >= 32 characters and DEBUG is false.
+  APP_ENV: ${APP_ENV:-development}
+  DEBUG: ${DEBUG:-true}
+  SECRET_KEY: ${SECRET_KEY:-dev-only-insecure-secret-change-in-production}
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentops}:${POSTGRES_PASSWORD:-agentops-local-password}@db:5432/${POSTGRES_DB:-agentops}
+  # FRONTEND_ORIGIN is a single string. CORS_ORIGINS and HEALTH_CHECK_ALLOWLIST
+  # are list fields: pydantic JSON-decodes them before validation, so a bare URL
+  # or comma separated list fails at startup ("error parsing value for field ...").
+  # They must be JSON arrays.
+  FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:8080}
+  CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8080"]}'
+  SIMULATION_MODE: "true"
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-10}
+  HEALTH_CHECK_ALLOWLIST: '${HEALTH_CHECK_ALLOWLIST:-["localhost","127.0.0.1"]}'
+  # Rate limiting is per process by default. Selecting `redis` requires a
+  # reachable REDIS_URL (point it at a managed instance or add a redis service).
+  RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-memory}
+  REDIS_URL: ${REDIS_URL:-}
+  # Code Intelligence: scan queue, sandbox gate, GitHub App integration.
+  CODE_SCAN_LEASE_SECONDS: ${CODE_SCAN_LEASE_SECONDS:-900}
+  CODE_SCAN_MAX_ATTEMPTS: ${CODE_SCAN_MAX_ATTEMPTS:-2}
+  CODE_WORKER_POLL_SECONDS: ${CODE_WORKER_POLL_SECONDS:-2.0}
+  CODE_DEMO_SCANS_ENABLED: ${CODE_DEMO_SCANS_ENABLED:-true}
+  CODE_ARTIFACT_DIR: ${CODE_ARTIFACT_DIR:-storage/code-intelligence}
+  CODE_ARTIFACT_RETENTION_DAYS: ${CODE_ARTIFACT_RETENTION_DAYS:-30}
+  CODE_ARTIFACT_MAX_BYTES: ${CODE_ARTIFACT_MAX_BYTES:-2000000}
+  SANDBOX_EXECUTION_ENABLED: ${SANDBOX_EXECUTION_ENABLED:-false}
+  SANDBOX_RUNNER_URL: ${SANDBOX_RUNNER_URL:-}
+  SANDBOX_RUNNER_TOKEN: ${SANDBOX_RUNNER_TOKEN:-}
+  SANDBOX_IMAGE: ${SANDBOX_IMAGE:-agentops-scanner:local}
+  SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-900}
+  SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-2048}
+  SANDBOX_CPU_LIMIT: ${SANDBOX_CPU_LIMIT:-2.0}
+  SANDBOX_NETWORK_DISABLED: ${SANDBOX_NETWORK_DISABLED:-true}
+  GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+  GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+  GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
+  GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:-}
+  GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+  GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+  GITHUB_API_BASE: ${GITHUB_API_BASE:-https://api.github.com}
+  GITHUB_OAUTH_BASE: ${GITHUB_OAUTH_BASE:-https://github.com}
+
+# LLM configuration. Attached to the API container only: the scan worker never
+# calls a model, so OPENAI_API_KEY is not injected into it. The key is read from
+# the environment and is never returned by an API endpoint or written to logs.
+x-llm-environment: &llm-env
+  LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-gemini-3.8-flash}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+  LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+  LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-1200}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+  OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-60}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agentops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentops-local-password}
+      POSTGRES_DB: ${POSTGRES_DB:-agentops}
+    volumes:
+      - agentops-db:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agentops} -d ${POSTGRES_DB:-agentops}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # LLM settings are attached only to the API container. The scan worker
+      # never calls a model, so the credentials are not injected into it.
+      <<: [*backend-env, *llm-env]
+    volumes:
+      # Scanner artifacts written by the worker are visible to the API.
+      - code-artifacts:/app/storage/code-intelligence
+    ports:
+      # Direct API access and /docs from THIS host only. The UI talks to the API
+      # through nginx, which overwrites X-Forwarded-For with its peer address.
+      # Publishing the port on every interface lets a LAN caller reach the API
+      # without the proxy and rotate that header to evade the login rate limits
+      # (see docs/SECURITY.md), so it stays bound to loopback.
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    # Same image as the API, but the entrypoint runs the scan worker loop
+    # instead of migrations + seed + uvicorn. It never serves HTTP and only
+    # executes demo fixtures until a sandbox runner is provisioned.
+    entrypoint: ["python", "-m", "app.worker.scan_worker", "--interval", "2"]
+    # backend/Dockerfile's HEALTHCHECK probes http://127.0.0.1:8000/health, which
+    # only the API answers, so inheriting it here can never pass. It is overridden
+    # rather than disabled because a silently unmonitored worker is worse. The
+    # entrypoint above is exec form, so PID 1 *is* the worker and /proc/1/cmdline
+    # names the module it runs: checking PID 1 cannot match an unrelated process,
+    # and a worker that exits takes the container down with it. pgrep/ps are not
+    # installed in python:3.12-slim, but python itself always is.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from pathlib import Path; sys.exit(0 if b'app.worker.scan_worker' in Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Imports (langgraph, SQLAlchemy) take a few seconds on a cold start.
+      start_period: 20s
+    environment: *backend-env
+    volumes:
+      - code-artifacts:/app/storage/code-intelligence
+
+volumes:
+  agentops-db:
+  code-artifacts:

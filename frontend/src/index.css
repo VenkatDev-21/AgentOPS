@@ -1,0 +1,351 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /*
+   * Role tokens. Every accent in the product is resolved from these variables, so
+   * switching workspace (admin / engineer / viewer) retints buttons, links, rings
+   * and glows without touching component code.
+   */
+  :root {
+    color-scheme: dark;
+    --accent: #25c6da;
+    --accent-2: #6fa8ff;
+    --accent-soft: rgba(37, 198, 218, 0.16);
+    --accent-glow: rgba(37, 198, 218, 0.42);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-bg text-ink font-sans antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'ss01';
+    background-image: radial-gradient(
+      900px 420px at 16% -8%,
+      rgba(37, 198, 218, 0.07),
+      transparent 62%
+    );
+    background-attachment: fixed;
+  }
+
+  ::selection {
+    background: var(--accent-soft);
+    color: #eaf1fb;
+  }
+
+  /* A quiet scrollbar: this app is dense, the chrome should not compete. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #26364c transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: #26364c;
+    border-radius: 999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: #34496a;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-line/70 shadow-card;
+    position: relative;
+    background-color: rgba(16, 26, 43, 0.82);
+    background-image: linear-gradient(180deg, rgba(232, 238, 247, 0.045), rgba(232, 238, 247, 0) 42%);
+    backdrop-filter: blur(10px);
+  }
+
+  .card-header {
+    @apply flex items-center justify-between gap-3 border-b border-line/70 px-5 py-4;
+  }
+
+  .card-title {
+    @apply text-sm font-semibold tracking-tight text-ink;
+  }
+
+  .label {
+    @apply mb-1.5 block text-[11px] font-medium uppercase tracking-[0.08em] text-muted;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-line bg-bg/60 px-3 py-2 text-sm text-ink
+      placeholder:text-muted/80 transition-colors
+      hover:border-line/90 focus:border-primary/70 focus:outline-none focus:ring-2
+      focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm
+      font-medium transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply btn text-bg;
+    background-color: var(--accent);
+    box-shadow: 0 12px 30px -16px var(--accent-glow);
+  }
+
+  .btn-primary:hover {
+    filter: brightness(1.08);
+    transform: translateY(-1px);
+  }
+
+  .btn-primary:active {
+    transform: translateY(0);
+  }
+
+  .btn-ghost {
+    @apply btn border border-line bg-transparent text-sub hover:text-ink;
+  }
+
+  .btn-ghost:hover {
+    border-color: var(--accent-glow);
+    background-color: var(--accent-soft);
+  }
+
+  .btn-subtle {
+    @apply btn bg-elevated text-ink hover:bg-line/60;
+  }
+
+  .btn-danger {
+    @apply btn border border-critical/40 bg-critical/10 text-critical hover:bg-critical/20;
+  }
+
+  .table {
+    @apply w-full border-collapse text-sm;
+  }
+
+  .table th {
+    @apply border-b border-line px-4 py-2.5 text-left text-[11px] font-semibold uppercase
+      tracking-[0.08em] text-muted;
+  }
+
+  .table td {
+    @apply border-b border-line/60 px-4 py-3 align-middle text-sub;
+  }
+
+  .table tbody tr {
+    @apply transition-colors hover:bg-elevated/50;
+  }
+
+  .mono {
+    @apply font-mono text-[12px] tracking-tight;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px]
+      font-medium capitalize;
+  }
+
+  .scroll-area {
+    @apply overflow-auto;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .grid-lines {
+    background-image:
+      linear-gradient(to right, rgba(38, 54, 76, 0.35) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(38, 54, 76, 0.35) 1px, transparent 1px);
+    background-size: 56px 56px;
+  }
+}
+
+/* ------------------------------------------------------------------ accents */
+
+/*
+ * One accent for the whole product. Roles differ by what a person may do and
+ * by the workspace they land on, not by hue: a violet admin console beside a
+ * teal engineer console beside an amber viewer console reads as three
+ * unrelated products. `data-role` stays on the shell because it is still the
+ * cheapest hook for role-specific layout — it just no longer retints buttons,
+ * links, rings and glows.
+ */
+
+.role-surface .text-primary {
+  color: var(--accent);
+}
+
+.role-surface .bg-primary {
+  background-color: var(--accent);
+}
+
+.role-surface .bg-primary\/10 {
+  background-color: var(--accent-soft);
+}
+
+.role-surface .bg-primary\/15 {
+  background-color: var(--accent-soft);
+}
+
+.role-surface .border-primary\/20 {
+  border-color: var(--accent-soft);
+}
+
+.role-surface .border-primary\/30 {
+  border-color: var(--accent-soft);
+}
+
+.role-surface .border-primary\/40 {
+  border-color: var(--accent-glow);
+}
+
+.role-surface .hover\:text-cyan:hover {
+  color: var(--accent);
+}
+
+.role-surface .hover\:border-primary\/40:hover {
+  border-color: var(--accent-glow);
+}
+
+.role-surface .focus\:ring-primary\/20:focus {
+  --tw-ring-color: var(--accent-soft);
+}
+
+.role-surface .focus\:border-primary\/70:focus {
+  border-color: var(--accent);
+}
+
+/* --------------------------------------------------------------- motion layer */
+
+.reveal {
+  animation: rise-in 640ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.lift {
+  transition:
+    transform 320ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    border-color 320ms ease,
+    box-shadow 320ms ease;
+}
+
+.lift:hover {
+  transform: translateY(-3px);
+  border-color: var(--accent-glow);
+  box-shadow:
+    0 1px 0 0 rgba(232, 238, 247, 0.05) inset,
+    0 28px 60px -40px var(--accent-glow);
+}
+
+.premium-border {
+  position: relative;
+}
+
+.premium-border::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    140deg,
+    color-mix(in srgb, var(--accent) 55%, transparent),
+    rgba(232, 238, 247, 0.06) 38%,
+    transparent 62%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.flow-track {
+  position: relative;
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--accent) 45%, transparent),
+    transparent
+  );
+}
+
+.flow-dot {
+  position: absolute;
+  top: -2px;
+  left: 0;
+  height: 5px;
+  width: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+  animation: flow 3.6s linear infinite;
+}
+
+@keyframes flow {
+  0% {
+    left: 0;
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+
+  .reveal {
+    animation: none !important;
+    opacity: 1;
+    transform: none;
+  }
+}
