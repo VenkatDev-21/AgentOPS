@@ -77,6 +77,16 @@ def verify_webhook_signature(body: bytes, signature: str | None, secret: str) ->
     return hmac.compare_digest(f"sha256={expected}", signature)
 
 
+def require_valid_webhook_signature(body: bytes, signature: str | None) -> None:
+    """Fail closed before any body parsing or database work."""
+    if not settings.github_webhook_secret:
+        raise ServiceUnavailableError(
+            "GITHUB_WEBHOOK_SECRET is not configured; unsigned deliveries are rejected."
+        )
+    if not verify_webhook_signature(body, signature, settings.github_webhook_secret):
+        raise AuthenticationError("Invalid GitHub webhook signature.")
+
+
 _STATE_TYPE = "github_install"
 _STATE_TTL_MINUTES = 15
 
@@ -508,12 +518,7 @@ class GithubService:
         delivery_id: str | None,
         payload: dict[str, Any],
     ) -> WebhookEvent:
-        if not settings.github_webhook_secret:
-            raise ServiceUnavailableError(
-                "GITHUB_WEBHOOK_SECRET is not configured; unsigned deliveries are rejected."
-            )
-        if not verify_webhook_signature(body, signature, settings.github_webhook_secret):
-            raise AuthenticationError("Invalid GitHub webhook signature.")
+        require_valid_webhook_signature(body, signature)
         if not delivery_id:
             raise UnprocessableError("Missing X-GitHub-Delivery header.")
 
@@ -561,6 +566,11 @@ class GithubService:
         organization_id: uuid.UUID | None,
         installation_id: int | None,
     ) -> str | None:
+        if event == "ping":
+            # App-level pings carry no installation. Acknowledge them as processed
+            # so GitHub's delivery check succeeds without requiring organization state.
+            return None
+
         if organization_id is None or installation_id is None:
             record.status = WebhookStatus.IGNORED
             return "No organization owns this installation."

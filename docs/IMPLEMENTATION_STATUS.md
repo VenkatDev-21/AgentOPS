@@ -1,9 +1,10 @@
 # Implementation status report
 
-**Date:** 2026-12-14 (refreshed) · **Scope:** full AgentOps platform (operational product + Code
+**Date:** 2026-12-15 (refreshed) · **Scope:** full AgentOps platform (operational product + Code
 Intelligence extension + production-readiness remediation) · **Method:** every claim
 below was verified by running the named command on this machine. Nothing is reported as
-done because a file exists.
+done because a file exists. See `docs/FINAL_PROJECT_AUDIT.md` and `docs/TEST_RESULTS.md`
+for the 2026-12-15 verification run (277 passed, 1 skipped) and webhook-hardening changes.
 
 ---
 
@@ -11,7 +12,7 @@ done because a file exists.
 
 | # | Command (cwd) | Result |
 | --- | --- | --- |
-| 1 | `.\.venv\Scripts\python.exe -m pytest -p no:warnings` (backend; `-q` is already in `addopts`) | **267 passed, 1 skipped** (31 test files, in-memory SQLite; the skip is the opt-in live OpenAI smoke test; 29 offline tests are the Gemini contract suite) |
+| 1 | `./.venv/Scripts/python.exe -m pytest -p no:cacheprovider` (backend; `-q` is already in `addopts`) | **277 passed, 1 skipped** (in-memory SQLite; the skip is the opt-in live OpenAI smoke test; 29 offline tests are the Gemini contract suite) |
 | 2 | `.\.venv\Scripts\python.exe -m ruff check app tests` (backend) | **All checks passed!** (line length 110) |
 | 3 | `npm run build` (frontend) | **success** — `tsc -b` clean under `strict` + `noUnusedLocals`; vite emitted `dist/` |
 | 4 | `npm test` (frontend) | **5 files passed, 20 tests passed** (Vitest + Testing Library, jsdom) |

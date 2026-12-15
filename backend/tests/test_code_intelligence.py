@@ -13,8 +13,11 @@ import hmac
 import json
 import uuid
 
+from sqlalchemy import select
+
 from app.core.config import settings
 from app.core.security import create_access_token, hash_password
+from app.db.models.code import WebhookEvent
 from app.db.models.enums import RoleName
 from app.db.models.identity import Organization, Role, User
 from app.db.session import SessionLocal
@@ -385,6 +388,59 @@ def test_webhook_rejects_bad_signature_and_dedupes_delivery(client, db):
         second = client.post("/api/v1/code/github/webhook", content=body, headers=headers)
         assert second.status_code == 200
         assert second.json()["status"] == "duplicate"
+    finally:
+        settings.github_webhook_secret = allowed["github_webhook_secret"]
+
+
+def test_webhook_verifies_signature_before_parsing_and_acknowledges_ping(client, db):
+    allowed = dict(settings.model_dump())
+    settings.github_webhook_secret = "whsec_test_only"
+    try:
+        malformed = client.post(
+            "/api/v1/code/github/webhook",
+            content=b"{not-json",
+            headers={
+                "X-GitHub-Event": "ping",
+                "X-GitHub-Delivery": "bad-json-delivery",
+                "X-Hub-Signature-256": "sha256=deadbeef",
+                "Content-Type": "application/json",
+            },
+        )
+        assert malformed.status_code == 401, malformed.text
+
+        body = json.dumps(
+            {
+                "zen": "Speak like a human.",
+                "hook_id": 725305180,
+                "hook": {"type": "App", "active": True},
+            }
+        ).encode()
+        signature = "sha256=" + hmac.new(
+            b"whsec_test_only", body, hashlib.sha256
+        ).hexdigest()
+        response = client.post(
+            "/api/v1/code/github/webhook",
+            content=body,
+            headers={
+                "X-GitHub-Event": "ping",
+                "X-GitHub-Delivery": "ping-delivery-1",
+                "X-Hub-Signature-256": signature,
+                "Content-Type": "application/json",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "status": "processed",
+            "event": "ping",
+            "delivery_id": "ping-delivery-1",
+        }
+        db.expire_all()
+        row = db.execute(
+            select(WebhookEvent).where(WebhookEvent.delivery_id == "ping-delivery-1")
+        ).scalars().one()
+        assert row.event == "ping"
+        assert str(row.status) == "processed"
+        assert row.error is None
     finally:
         settings.github_webhook_secret = allowed["github_webhook_secret"]
 

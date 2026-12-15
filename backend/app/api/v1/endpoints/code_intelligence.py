@@ -68,7 +68,11 @@ from app.services.artifact_service import ArtifactStore
 from app.services.code_capabilities import capabilities
 from app.services.code_finding_service import CodeFindingService
 from app.services.code_repository_service import CodeRepositoryService
-from app.services.github_service import GithubService, decode_install_state
+from app.services.github_service import (
+    GithubService,
+    decode_install_state,
+    require_valid_webhook_signature,
+)
 
 router = APIRouter(prefix="/code", tags=["code-intelligence"])
 
@@ -691,6 +695,10 @@ def github_callback(
 @router.post("/github/webhook", summary="GitHub webhook receiver", include_in_schema=True)
 async def github_webhook(request: Request, db: DbSession) -> dict[str, Any]:
     body = await request.body()
+    signature = request.headers.get("x-hub-signature-256")
+    # Verify the signature over the raw bytes before parsing anything, so a
+    # malformed or forged body never reaches JSON decoding or a database query.
+    require_valid_webhook_signature(body, signature)
     try:
         payload = json.loads(body or b"{}")
     except json.JSONDecodeError as exc:
@@ -700,7 +708,7 @@ async def github_webhook(request: Request, db: DbSession) -> dict[str, Any]:
 
     record = GithubService(db).handle_webhook(
         body=body,
-        signature=request.headers.get("x-hub-signature-256"),
+        signature=signature,
         event=request.headers.get("x-github-event", ""),
         delivery_id=request.headers.get("x-github-delivery"),
         payload=payload,

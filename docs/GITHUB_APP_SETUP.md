@@ -99,13 +99,14 @@ verification runs.
 - `X-Hub-Signature-256` must match `GITHUB_WEBHOOK_SECRET` (HMAC-SHA256 over the raw body).
 - `X-GitHub-Delivery` is required; repeated deliveries are recorded as `duplicate` and not
   reprocessed.
-- Every delivery is stored (`github_webhook_events`) with its status
+- Every delivery is stored (`webhook_events`) with its status
   (`received → processed | ignored | failed | duplicate`).
 
 Handled events:
 
 | Event | Action |
 | --- | --- |
+| `ping` | acknowledged as `processed` with HTTP 200; no scan or configuration change |
 | `installation` (`deleted`/`suspend`) | installation revoked/suspended; connected repositories are set `disconnected` and scanning disabled |
 | `installation` (`unsuspend`) | installation active again |
 | `installation_repositories` | removed repos disconnected; added repos imported (when credentials are configured) |
@@ -145,6 +146,6 @@ the `pull_request` webhook.
 - Installation tokens are minted per request server-side and never persisted.
 - Rotating the webhook secret: update GitHub first or second, then the env var, and expect
   a brief window of rejected deliveries — each rejection is auditable in
-  `github_webhook_events`.
+  `webhook_events`.
 - Rotating the private key: generate a new key on the App page, set the env var, restart
   the API. Old tokens die with the old key.
