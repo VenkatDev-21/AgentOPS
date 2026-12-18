@@ -393,6 +393,12 @@ frontend/
 
 ## Submission instructions
 
+**Final submission package**
+
+- **GitHub repository:** <https://github.com/VenkatDev-21/AgentOPS> (production branch `main`)
+- **Final submission commit:** `7e6145093d7e51c18cabd99a604250f8ed961d0e` (`chore: finalize cleaned AgentOPS release for submission`)
+- **ZIP package:** `C:\Users\VasuDev\OneDrive\Desktop\AgentOPS_Final_Submission.zip` (saved outside the repository)
+
 1. **Local run (from a clean checkout)** — follow *Quick start* above:
    - Backend: `cd backend`, `.\.venv\Scripts\python.exe -m alembic upgrade head` (required
      if you reuse an existing `backend/agentops.db`), then
@@ -411,9 +417,13 @@ frontend/
    `sandbox_execution=false`, real scans recorded `blocked`). Configure them per
    [GitHub App](docs/GITHUB_APP_SETUP.md), [Sandbox](docs/SANDBOX_SECURITY.md) and
    `LLM_PROVIDER=gemini` if required; never fake a successful scan.
-4. **Deployment URLs (checked 2026-12-18)** — frontend <https://agentops-intelligence.vercel.app/>
-   and API <https://agentops-intelligence-api.onrender.com/health> were reachable (200). The
-   Render free tier sleeps when idle, so the first request can take up to ~1 minute. Production
-   may serve an earlier build than the current working tree; redeploy only after approval.
+4. **Deployments (verified 2026-12-18)** — frontend <https://agentops-intelligence.vercel.app/>
+   and API <https://agentops-intelligence-api.onrender.com/health> are live (200). Vercel
+   reports the production deployment `READY` for commit `7e6145093d7e51c18cabd99a604250f8ed961d0e`;
+   Render restarted healthy with `database=ok` after the push (free tier sleeps when idle, so the
+   first request can take up to ~1 minute). CORS allows the exact Vercel origin. Production has
+   `demo_mode=false`, so the local demo credentials are refused there; signing in to the
+   production deployment requires its Render bootstrap admin credentials (not stored in this
+   repository).
 5. **Checks** — run the commands in *Tests and lint* above. Full verification evidence and
    remaining blockers are recorded in [docs/FINAL_SUBMISSION_REPORT.md](docs/FINAL_SUBMISSION_REPORT.md).

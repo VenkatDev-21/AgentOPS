@@ -3,14 +3,18 @@
 **Date:** 2026-12-18
 **Verdict:** **READY TO SUBMIT** — the application starts, authenticates, navigates, and completes its existing read/core workflows locally; backend tests, lint, frontend tests, type check and production build all pass. GitHub App, sandbox execution and Gemini remain **BLOCKED** by missing external credentials/infrastructure and are reported honestly by the product (no fake scans or PRs).
 
-> No commits, pushes, deployments, resets or destructive database operations were performed. The only runtime fix required was an additive Alembic upgrade of the local development database.
+- **GitHub repository:** <https://github.com/VenkatDev-21/AgentOPS> (`main` branch)
+- **Final submission commit:** `7e6145093d7e51c18cabd99a604250f8ed961d0e` pushed to `origin/main` (fast-forward `5088c1b..7e61450`, remote SHA verified)
+- **Final ZIP package:** `C:\Users\VasuDev\OneDrive\Desktop\AgentOPS_Final_Submission.zip` (outside the repository)
+
+> The only runtime fix required was an additive Alembic upgrade of the local development database. No destructive database operations, resets, force pushes or paid services were used.
 
 ---
 
 ## 1. Git state and entry points
 
-- **Branch:** `clean-main`, HEAD `5088c1b` (`fix: harden GitHub webhook verification and add audit docs`), tracking `origin/main`; no local commits made.
-- **Working tree:** contains uncommitted cleanup changes from the preceding cleanup work (staged/unstaged/untracked source, test and doc files). These were not reverted, committed or pushed. `backend/agentops.db` and `.env` are gitignored.
+- **Branch:** local `clean-main`, tracking `origin/main`; production branch on GitHub, Vercel and Render is `main`.
+- **Submission commit:** `7e6145093d7e51c18cabd99a604250f8ed961d0e` — `chore: finalize cleaned AgentOPS release for submission` (190 files changed: cleanup removals, new services/pages/tests/migrations, docs and README). Pushed fast-forward to `origin/main` (`5088c1b..7e61450`); `git ls-remote origin refs/heads/main` returned the same SHA. A secret scan of the workspace before staging reported 0 potential secrets; all `.env`, database, backup, cache, log and `.audit` files were excluded from staging.
 - **Actual entry points**
   - Backend API: `backend/app/main.py` (`uvicorn app.main:app`)
   - Scan worker: `backend/app/worker/scan_worker.py` (`python -m app.worker.scan_worker`)
@@ -91,6 +95,7 @@ Admin-only routes `/users`, `/audit`, `/code/github`, `/code/settings` are guard
 - `GET /api/v1/code/github/status` → `configured: false`; missing `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_SLUG`.
 - `installations: 0`; capabilities report `pull_requests: false` with an explicit reason.
 - Pull-request creation is therefore recorded `blocked` rather than faked. No GitHub credential exists in the checked environment, and none was printed or created.
+- **Action needed:** provide the four variables (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_SLUG`) in the backend environment (local `backend/.env` and Render dashboard), then install the App, verify repository discovery/sync and send a signed test webhook.
 
 ### Sandbox / scan worker — **BLOCKED (by design without runner)**
 
@@ -109,17 +114,20 @@ Admin-only routes `/users`, `/audit`, `/code/github`, `/code/settings` are guard
 
 Configured URLs from `render.yaml` / `frontend/vercel.json` were probed (read-only):
 
-| Target | Result |
+| Target | Result after pushing `7e6145093d7e51c18cabd99a604250f8ed961d0e` |
 | --- | --- |
-| Frontend <https://agentops-intelligence.vercel.app/> | **200**, title `AgentOps Intelligence`, SPA asset `/assets/index-BpFv9jQo.js` |
+| Frontend <https://agentops-intelligence.vercel.app/> | **200**, title `AgentOps Intelligence`, SPA asset `/assets/index-CTum_t8H.js`; Vercel production deployment `dpl_AFPcijpXTf5uNDCq5htGXbLBsgkg` is `READY`, built from commit `7e6145093d7e51c18cabd99a604250f8ed961d0e` on branch `main` |
 | Backend <https://agentops-intelligence-api.onrender.com/health> | **200** `{"status":"ok","service":"AgentOps Intelligence","version":"0.1.0"}` |
-| Backend <https://agentops-intelligence-api.onrender.com/api/v1/health/ready> | **200**, `environment=production`, `database=ok` |
+| Backend <https://agentops-intelligence-api.onrender.com/api/v1/health/ready> | **200**, `environment=production`, `database=ok`; uptime reset to ~20 s immediately after the push, consistent with the Render deploy restart |
+| CORS preflight/origin check (`Origin: https://agentops-intelligence.vercel.app` on `/api/v1/auth/config`) | `Access-Control-Allow-Origin: https://agentops-intelligence.vercel.app` (exact match) |
+| Production login with local demo credentials | **401** (`/api/v1/auth/config` reports `demo_mode=false`; production intentionally refuses demo accounts) |
+| Production `/openapi.json` | 404 (API docs disabled in production) |
 
-Caveats:
+Caveats / remaining deployment action:
 
-- The Render free tier sleeps when idle. The first 20-second probe to the API timed out; a follow-up request woke the service and returned 200 with uptime ~8 s. Expect up to ~1 minute cold start for the first request.
-- The production frontend bundle hash (`index-BpFv9jQo.js`) differs from the fresh local production build (`index-CweWOkOa.js`), so the live deployment may be serving an earlier build than the current cleaned working tree. No deployment was performed (per instruction).
-- Production credentials were not tested; only local demo accounts are verified.
+- The Render free tier sleeps when idle. The first 20-second probe to the API timed out earlier; a follow-up request woke the service and returned 200. Expect up to ~1 minute cold start for the first request.
+- Vercel deployment is confirmed for the submission commit. Render does not expose the deployed Git SHA publicly and the Render CLI is not authenticated on this machine, so Render-side commit confirmation requires Render dashboard/API access. The service restarted and became healthy right after the push; health, readiness, database and CORS checks pass.
+- Authenticated production workflows could not be verified because production admin credentials (Render `BOOTSTRAP_ADMIN_EMAIL`/`BOOTSTRAP_ADMIN_PASSWORD` or an existing admin account) are not available locally. **Action needed:** provide the production admin credentials or Render dashboard access to smoke-test logged-in production workflows. Never use local demo credentials in production.
 
 ---
 
@@ -146,8 +154,9 @@ No failing tests were observed. The single skipped backend test is an intentiona
 2. **Sandbox execution — BLOCKED:** requires a provisioned isolated runner (`SANDBOX_EXECUTION_ENABLED=true` plus runner URL/token). Until then only labelled demo-fixture scans succeed; real scans are recorded `blocked` with a reason. This is intentional and no success is fabricated.
 3. **Gemini / live LLM — BLOCKED (optional):** no Gemini API key configured; the product runs with the deterministic `mock` provider and labels AI output accordingly.
 4. **Legacy viewer accounts without roles:** `sneha.viewer@abctech.dev` and `viewer@agentops.dev` remain in `users` but have no role after migration `b7d2e4f8c1a3`. An admin can assign `engineer`/`admin` via the Users page if access is needed; they are not demo credentials.
-5. **Production deployments may be stale:** both configured URLs are live, but the Vercel bundle differs from the current build and the Render backend was last deployed before this local verification. Redeploying requires approval and is intentionally not done.
-6. **Cleanup changes remain uncommitted:** the working tree contains the prior cleanup diff plus the documentation updates from this readiness pass; nothing was committed or pushed.
+5. **Production deployment verification:** Vercel production is `READY` for commit `7e6145093d7e51c18cabd99a604250f8ed961d0e`; Render restarted healthy (`database=ok`, CORS to the Vercel origin verified) after the push. Only authenticated production smoke tests remain pending production admin credentials.
+6. **Production authentication needs credentials:** Vercel and Render are live on the pushed commit, but logged-in production workflows require the production admin credentials (Render bootstrap account) for final verification.
+7. **Render-side commit confirmation needs authorization:** the Render CLI is not logged in on this machine; confirming the exact deployed commit SHA in the Render dashboard requires Render account access.
 
 ---
 
@@ -157,4 +166,6 @@ No failing tests were observed. The single skipped backend test is an intentiona
 - `docs/FINAL_SUBMISSION_REPORT.md` — created (this report).
 - `backend/agentops.db` — local, gitignored SQLite database migrated in place from `a3f8c1d92e47` to `b7d2e4f8c1a3` (backup at `.audit/agentops.pre_submission_backup.db`).
 - No application source code, configuration, dependency or migration files were changed for this readiness pass.
-- Temporary verification scripts/logs were created under `.audit/` and removed at the end, except the database backup mentioned above.
+- Git commit `7e6145093d7e51c18cabd99a604250f8ed961d0e` contains all cleanup, new source/test/migration files, README and submission docs and was pushed to `origin/main`.
+- `C:\Users\VasuDev\OneDrive\Desktop\AgentOPS_Final_Submission.zip` — final submission archive built outside the repository from the submission sources (excludes `.git`, `.venv`, `node_modules`, `.env`, databases, backups, logs, caches, `.audit` and temporary files).
+- Temporary verification scripts/logs were removed; the database backup `.audit/agentops.pre_submission_backup.db` and existing `.audit/` reports remain outside Git (ignored/untracked).
