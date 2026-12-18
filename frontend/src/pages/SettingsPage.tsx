@@ -27,7 +27,7 @@ interface PasswordForm {
  * each destination.
  */
 export function SettingsPage() {
-  const { user, can } = useAuth();
+  const { user, can, updateSession } = useAuth();
   const [form, setForm] = useState<PasswordForm>({ current: '', next: '', confirm: '' });
   const [localError, setLocalError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -35,7 +35,10 @@ export function SettingsPage() {
   const changePassword = useMutation({
     mutationFn: () => api.auth.changePassword(form.current, form.next),
     onSuccess: (result) => {
-      setSuccess(result.message || 'Password updated.');
+      // The backend revokes older tokens on password change and returns a fresh
+      // one; persist it before clearing the form so the session stays valid.
+      updateSession(result);
+      setSuccess('Password updated.');
       setLocalError(null);
       setForm({ current: '', next: '', confirm: '' });
     },

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request, status
 from app.api.deps import CurrentUser, DbSession
 from app.core.config import settings
 from app.core.rate_limit import login_rate_limit, rate_limit
+from app.core.security import MIN_PASSWORD_LENGTH
 from app.db.models.identity import Organization
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -105,6 +106,6 @@ def auth_config() -> dict:
     """Lets the UI show demo hints without hardcoding them in the bundle."""
     return {
         "demo_mode": settings.app_env != "production",
-        "password_min_length": settings.password_min_length,
+        "password_min_length": MIN_PASSWORD_LENGTH,
         "session_minutes": settings.access_token_expire_minutes,
     }

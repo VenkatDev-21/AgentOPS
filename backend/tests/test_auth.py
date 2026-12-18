@@ -227,3 +227,48 @@ def test_user_list_filters(client, demo_accounts):
 
     search = client.get("/api/v1/users?q=priya", headers=headers)
     assert search.json()["total"] == 1
+
+
+def test_auth_config_publishes_the_enforced_password_minimum(client):
+    from app.core.security import MIN_PASSWORD_LENGTH
+
+    response = client.get("/api/v1/auth/config")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["password_min_length"] == MIN_PASSWORD_LENGTH
+    assert body["password_min_length"] == 10
+
+
+def test_password_change_returns_fresh_token_and_failed_change_keeps_session(
+    client, demo_accounts
+):
+    tokens = login(client, **demo_accounts["engineer"])
+    old_headers = auth_header(tokens["access_token"])
+    current_password = demo_accounts["engineer"]["password"]
+
+    # One character short of the advertised minimum: refused, and the existing
+    # session remains usable after the failure.
+    rejected = client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": current_password, "new_password": "Abcdefg12"},
+        headers=old_headers,
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert client.get("/api/v1/auth/me", headers=old_headers).status_code == 200
+
+    changed = client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": current_password, "new_password": "Abcdefgh12"},
+        headers=old_headers,
+    )
+    assert changed.status_code == 200, changed.text
+    body = changed.json()
+    assert body["access_token"] != tokens["access_token"]
+    assert body["token_type"] == "bearer"
+    assert body["user"]["email"] == demo_accounts["engineer"]["email"]
+    assert body["organization"]["slug"] == "agentops"
+
+    # Older tokens are revoked; the fresh token keeps the user signed in.
+    assert client.get("/api/v1/auth/me", headers=old_headers).status_code == 401
+    new_headers = auth_header(body["access_token"])
+    assert client.get("/api/v1/auth/me", headers=new_headers).status_code == 200

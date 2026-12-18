@@ -139,4 +139,54 @@ describe('request layer', () => {
       },
     ]);
   });
+
+  it('returns the rotated TokenResponse from a password change', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        access_token: 'rotated-token',
+        token_type: 'bearer',
+        expires_at: '2026-12-18T12:00:00Z',
+        user: { id: 'user-1', email: 'engineer@agentops.dev' },
+        organization: { id: 'org-1', name: 'AgentOps', slug: 'agentops' },
+      }),
+    );
+
+    const result = await api.auth.changePassword('OldPassword123', 'NewPassword123');
+
+    expect(result.access_token).toBe('rotated-token');
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain('/auth/change-password');
+    expect(init.method).toBe('POST');
+    expect(String(init.body)).toBe(
+      '{"current_password":"OldPassword123","new_password":"NewPassword123"}',
+    );
+  });
+
+  it('omits empty organizations and sends an explicit organization slug on login', async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          access_token: 'token',
+          token_type: 'bearer',
+          expires_at: '2026-12-18T12:00:00Z',
+          user: { id: 'user-1', email: 'user@example.com' },
+        }),
+      ),
+    );
+
+    await api.auth.login('user@example.com', 'Secret123');
+    await api.auth.login('user@example.com', 'Secret123', '   ');
+    await api.auth.login('user@example.com', 'Secret123', 'northwind-robotics');
+
+    const bodies = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse(String((init as RequestInit).body)),
+    );
+    expect(bodies[0]).toEqual({ email: 'user@example.com', password: 'Secret123' });
+    expect(bodies[1]).toEqual({ email: 'user@example.com', password: 'Secret123' });
+    expect(bodies[2]).toEqual({
+      email: 'user@example.com',
+      password: 'Secret123',
+      organization: 'northwind-robotics',
+    });
+  });
 });

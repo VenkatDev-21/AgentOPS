@@ -1,13 +1,31 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
-import { Activity, ArrowRight, LockKeyhole, Mail, ShieldCheck, Sparkles } from 'lucide-react';
+import { Activity, ArrowRight, Building2, LockKeyhole, Mail, ShieldCheck, Sparkles } from 'lucide-react';
 import { useAuth } from '@/app/AuthProvider';
+import { ApiError } from '@/lib/api';
 import { Button, ErrorNote, Field, Input } from '@/components/ui';
 
 interface LoginForm {
   email: string;
   password: string;
+  organization: string;
+}
+
+interface OrganizationOption {
+  slug: string;
+  name: string;
+}
+
+function parseOrganizationOptions(details: unknown): OrganizationOption[] {
+  if (!details || typeof details !== 'object') return [];
+  const raw = (details as { organizations?: unknown }).organizations;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const { slug, name } = item as { slug?: unknown; name?: unknown };
+    return typeof slug === 'string' && typeof name === 'string' ? [{ slug, name }] : [];
+  });
 }
 
 /*
@@ -29,27 +47,39 @@ const DEMO_ACCOUNTS = [
 export function LoginPage() {
   const { signIn, status } = useAuth();
   const navigate = useNavigate();
+  const [organizationOptions, setOrganizationOptions] = useState<OrganizationOption[]>([]);
   const {
     register,
     handleSubmit,
     setValue,
     setError,
+    clearErrors,
     formState: { errors, isSubmitting },
-  } = useForm<LoginForm>({ defaultValues: { email: '', password: '' } });
+  } = useForm<LoginForm>({ defaultValues: { email: '', password: '', organization: '' } });
 
   useEffect(() => {
     if (status === 'authenticated') navigate('/', { replace: true });
   }, [status, navigate]);
 
   const onSubmit = async (values: LoginForm) => {
+    setOrganizationOptions([]);
     try {
-      await signIn(values.email, values.password);
+      await signIn(values.email, values.password, values.organization.trim() || undefined);
       navigate('/', { replace: true });
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setOrganizationOptions(parseOrganizationOptions(error.details));
+      }
       setError('root', {
         message: error instanceof Error ? error.message : 'Sign in failed. Please try again.',
       });
     }
+  };
+
+  const chooseOrganization = (slug: string) => {
+    setValue('organization', slug);
+    setOrganizationOptions([]);
+    clearErrors('root');
   };
 
   return (
@@ -138,7 +168,46 @@ export function LoginPage() {
               </div>
             </Field>
 
+            <Field
+              label="Organization"
+              error={errors.organization?.message}
+              hint="Optional unless your email belongs to more than one organization."
+            >
+              <div className="relative">
+                <Building2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <Input
+                  className="pl-9"
+                  type="text"
+                  autoComplete="organization"
+                  placeholder="organization-slug"
+                  {...register('organization')}
+                />
+              </div>
+            </Field>
+
             <ErrorNote error={errors.root?.message} />
+
+            {organizationOptions.length > 0 ? (
+              <div className="rounded-lg border border-line bg-bg/40 px-3 py-2 text-xs">
+                <p className="text-sub">
+                  This email is linked to more than one organization. Select one, then sign in
+                  again.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {organizationOptions.map((option) => (
+                    <button
+                      key={option.slug}
+                      type="button"
+                      onClick={() => chooseOrganization(option.slug)}
+                      className="rounded-md border border-line bg-surface px-2 py-1 text-left text-xs text-ink transition-colors hover:border-primary/40 hover:bg-elevated"
+                    >
+                      {option.name}
+                      <span className="mono ml-1.5 text-[11px] text-muted">{option.slug}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             <Button type="submit" className="w-full" loading={isSubmitting}>
               Sign in

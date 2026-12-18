@@ -7,14 +7,18 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from app.core.security import validate_password_strength
+from app.core.security import MIN_PASSWORD_LENGTH, validate_password_strength
 from app.db.models.identity import User
 
 
 class RegisterRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=120)
-    password: str = Field(min_length=8, max_length=128, json_schema_extra={"format": "password"})
+    password: str = Field(
+        min_length=MIN_PASSWORD_LENGTH,
+        max_length=128,
+        json_schema_extra={"format": "password"},
+    )
     # Optional single-use invitation token (finding F3). When present, the new
     # account joins the invited organization with the invited role instead of
     # the default organization, and the email must match the invitation.
@@ -80,7 +84,11 @@ class OrganizationProvisionRequest(BaseModel):
 
     name: str = Field(min_length=2, max_length=80)
     # Password for the caller's new administrator account in this organization.
-    password: str = Field(min_length=8, max_length=128, json_schema_extra={"format": "password"})
+    password: str = Field(
+        min_length=MIN_PASSWORD_LENGTH,
+        max_length=128,
+        json_schema_extra={"format": "password"},
+    )
 
     @field_validator("password")
     @classmethod
@@ -167,7 +175,7 @@ class UpdateProfileRequest(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
-    new_password: str = Field(min_length=8, max_length=128)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
     @field_validator("new_password")
     @classmethod

@@ -37,7 +37,6 @@ class Settings(BaseSettings):
     secret_key: str = INSECURE_SECRET
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 120
-    password_min_length: int = 8
     auth_rate_limit_per_minute: int = 20
     login_max_failed_attempts: int = 5
     login_lockout_minutes: int = 15

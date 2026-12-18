@@ -21,11 +21,18 @@ export interface UserSummary {
   last_login_at: string | null;
 }
 
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  slug: string;
+}
+
 export interface TokenResponse {
   access_token: string;
   token_type: string;
   expires_at: string;
   user: UserSummary;
+  organization?: OrganizationSummary | null;
 }
 
 /* ---------------------------------------------------------------------- audit */

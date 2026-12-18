@@ -8,15 +8,17 @@ import {
   type ReactNode,
 } from 'react';
 import { api, tokenStore } from '@/lib/api';
-import type { Role, UserSummary } from '@/lib/types';
+import type { Role, TokenResponse, UserSummary } from '@/lib/types';
 
 type Status = 'loading' | 'authenticated' | 'anonymous';
 
 interface AuthContextValue {
   status: Status;
   user: UserSummary | null;
-  signIn: (email: string, password: string) => Promise<void>;
+  signIn: (email: string, password: string, organization?: string) => Promise<void>;
   signOut: () => Promise<void>;
+  /** Persist a rotated token (e.g. after a password change) and refresh the profile. */
+  updateSession: (session: TokenResponse) => void;
   /** Client-side affordance only: the backend still enforces every role. */
   can: (...roles: Role[]) => boolean;
 }
@@ -53,12 +55,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    const result = await api.auth.login(email, password);
-    tokenStore.write(result.access_token);
-    setUser(result.user);
+  const updateSession = useCallback((session: TokenResponse) => {
+    tokenStore.write(session.access_token);
+    setUser(session.user);
     setStatus('authenticated');
   }, []);
+
+  const signIn = useCallback(
+    async (email: string, password: string, organization?: string) => {
+      const result = await api.auth.login(email, password, organization);
+      updateSession(result);
+    },
+    [updateSession],
+  );
 
   const signOut = useCallback(async () => {
     try {
@@ -81,8 +90,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, user, signIn, signOut, can }),
-    [status, user, signIn, signOut, can],
+    () => ({ status, user, signIn, signOut, updateSession, can }),
+    [status, user, signIn, signOut, updateSession, can],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

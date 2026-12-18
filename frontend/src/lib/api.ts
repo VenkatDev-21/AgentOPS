@@ -170,12 +170,17 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 export const api = {
   auth: {
-    login: (email: string, password: string) =>
-      request<TokenResponse>('/auth/login', { method: 'POST', body: { email, password } }),
+    login: (email: string, password: string, organization?: string) => {
+      const slug = organization?.trim();
+      return request<TokenResponse>('/auth/login', {
+        method: 'POST',
+        body: slug ? { email, password, organization: slug } : { email, password },
+      });
+    },
     me: () => request<UserSummary>('/auth/me'),
     logout: () => request<{ message: string }>('/auth/logout', { method: 'POST' }),
     changePassword: (current_password: string, new_password: string) =>
-      request<{ message: string }>('/auth/change-password', {
+      request<TokenResponse>('/auth/change-password', {
         method: 'POST',
         body: { current_password, new_password },
       }),
