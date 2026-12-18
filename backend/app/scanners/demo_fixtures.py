@@ -34,6 +34,18 @@ _DEMO_RUFF = [
         "url": "https://docs.astral.sh/ruff/rules/unused-import",
         "fix": {"applicability": "safe"},
     },
+    # Deliberately non-sensitive path so the synthetic F401 demo can exercise
+    # deterministic patch generation, static validation and human approval.
+    # Every finding from this fixture is still labelled is_demo=True.
+    {
+        "code": "F401",
+        "message": "`os` imported but unused",
+        "filename": "app/utils/helpers.py",
+        "location": {"row": 2, "column": 1},
+        "end_location": {"row": 2, "column": 10},
+        "url": "https://docs.astral.sh/ruff/rules/unused-import",
+        "fix": {"applicability": "safe"},
+    },
     {
         "code": "E501",
         "message": "Line too long (128 > 100)",

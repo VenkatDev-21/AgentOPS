@@ -25,8 +25,10 @@ from app.db.models.code import (
 )
 from app.db.models.enums import FindingStatus, RoleName
 from app.db.models.identity import Organization, Role, User
+from app.db.session import SessionLocal
 from app.llm.base import LLMResponse
 from app.services import code_finding_service
+from app.worker.scan_worker import run_once
 from tests.conftest import auth_header, login
 
 SAFE_CONTENT = """import json
@@ -47,7 +49,9 @@ def _headers(client, demo_accounts, role: str = "admin") -> dict[str, str]:
     return auth_header(tokens["access_token"])
 
 
-def _create_repo(client, headers, full_name: str = "acme/payments-api") -> dict:
+def _create_repo(
+    client, headers, full_name: str = "acme/payments-api", *, is_demo: bool = False
+) -> dict:
     response = client.post(
         "/api/v1/code/repositories",
         json={
@@ -56,11 +60,18 @@ def _create_repo(client, headers, full_name: str = "acme/payments-api") -> dict:
             "default_branch": "main",
             "language": "python",
             "is_private": True,
+            "is_demo": is_demo,
         },
         headers=headers,
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def _drain_worker() -> None:
+    with SessionLocal() as session:
+        while run_once(session, "pytest-worker") is not None:
+            pass
 
 
 def _insert_finding(db, repository_id: str, **overrides) -> uuid.UUID:
@@ -438,6 +449,187 @@ def test_deterministic_fix_proposal_removes_unused_import_and_records_stages(
     assert record["status"] == "blocked"
     assert record["blocked_reason"] in {"github_not_configured", "fix_branch_not_pushed"}
     assert record["url"] is None
+
+
+def test_demo_scan_safe_fixture_completes_patch_approval_workflow(
+    client, demo_accounts, db
+):
+    admin = _headers(client, demo_accounts, "admin")
+    engineer = _headers(client, demo_accounts, "engineer")
+    repository = _create_repo(
+        client, admin, full_name="acme/demo-helpers", is_demo=True
+    )
+    trigger = client.post(
+        f"/api/v1/code/repositories/{repository['id']}/scans",
+        json={"mode": "demo_fixture"},
+        headers=admin,
+    )
+    assert trigger.status_code == 202, trigger.text
+    _drain_worker()
+
+    findings = client.get(
+        "/api/v1/code/findings",
+        params={"repository_id": repository["id"], "page_size": 50},
+        headers=engineer,
+    ).json()["items"]
+    assert findings
+    assert all(item["is_demo"] is True for item in findings)
+
+    summary = next(
+        item
+        for item in findings
+        if item["rule_id"] == "F401" and item["file_path"] == "app/utils/helpers.py"
+    )
+    detail = client.get(f"/api/v1/code/findings/{summary['id']}", headers=engineer).json()
+    assert detail["is_demo"] is True
+    assert detail["file_path"] == "app/utils/helpers.py"
+    assert detail["start_line"] == 2
+    assert detail["end_line"] == 2
+    assert detail["evidence"] == {
+        "column": 1,
+        "url": "https://docs.astral.sh/ruff/rules/unused-import",
+        "fix_available": True,
+    }
+    assert detail["remediation_hint"] == "Ruff offers an autofix."
+    assert "synthetic" in detail["detection_source"].lower()
+
+    # The original high-risk demo finding stays present and remains blocked.
+    payment = next(
+        item
+        for item in findings
+        if item["rule_id"] == "F401" and item["file_path"] == "app/payments/charge.py"
+    )
+    payment_blocked = client.post(
+        f"/api/v1/code/findings/{payment['id']}/fix-proposals",
+        json={"file_content": "from typing import Any\n"},
+        headers=engineer,
+    )
+    assert payment_blocked.status_code == 422, payment_blocked.text
+    assert payment_blocked.json()["error"]["details"]["reason"] == "high_risk_domain"
+
+    investigation = client.post(
+        f"/api/v1/code/findings/{summary['id']}/investigate", json={}, headers=engineer
+    )
+    assert investigation.status_code == 200, investigation.text
+    assessment = investigation.json()
+    assert assessment["provider"] == "deterministic"
+    assert assessment["ai_generated"] is False
+    assert assessment["affected_component"] == "app/utils/helpers.py"
+    assert assessment["auto_remediation_safe"] is True
+    assert assessment["requires_manual_investigation"] is False
+
+    proposal = client.post(
+        f"/api/v1/code/findings/{summary['id']}/fix-proposals",
+        json={"file_content": SAFE_CONTENT, "instructions": "remove the unused import"},
+        headers=engineer,
+    )
+    assert proposal.status_code == 201, proposal.text
+    patch = proposal.json()
+    assert patch["status"] == "awaiting_approval"
+    assert patch["validation_status"] == "partial"
+    assert patch["validation_blocked"] is True
+    assert patch["validation_summary"]["mode"] == "static_only"
+    assert patch["validation_summary"]["blocked_reason"] == "sandbox_not_configured"
+    assert patch["provider"] == "deterministic"
+    assert patch["generated_by"] == "agent"
+    assert patch["files"][0]["path"] == "app/utils/helpers.py"
+    assert patch["files"][0]["additions"] == 0
+    assert patch["files"][0]["deletions"] == 1
+    assert "-import os" in patch["diff"]
+    assert "+import os" not in patch["diff"]
+
+    validation = patch["validations"][-1]
+    assert validation["mode"] == "static_only"
+    assert validation["tests_status"] == "not_run"
+    checks = {check["name"]: check["status"] for check in validation["checks"]}
+    assert checks == {
+        "diff_parses": "pass",
+        "ci_configuration_untouched": "pass",
+        "no_secret_literals": "pass",
+        "diff_size": "pass",
+        "repository_tests": "not_run",
+        "sandbox_validation": "blocked",
+    }
+
+    self_review = client.post(
+        f"/api/v1/code/patches/{patch['id']}/decision",
+        json={"decision": "approved", "acknowledge_tests_not_run": True},
+        headers=engineer,
+    )
+    assert self_review.status_code == 403, self_review.text
+    no_ack = client.post(
+        f"/api/v1/code/patches/{patch['id']}/decision",
+        json={"decision": "approved"},
+        headers=admin,
+    )
+    assert no_ack.status_code == 422, no_ack.text
+    approved = client.post(
+        f"/api/v1/code/patches/{patch['id']}/decision",
+        json={"decision": "approved", "acknowledge_tests_not_run": True},
+        headers=admin,
+    )
+    assert approved.status_code == 200, approved.text
+    approved_patch = approved.json()
+    assert approved_patch["status"] == "approved"
+    assert approved_patch["validation_blocked"] is True
+    assert approved_patch["approvals"][-1]["acknowledged_tests_not_run"] is True
+    assert approved_patch["approvals"][-1]["decided_by"]["full_name"] == "Aarav Mehta"
+
+    pull_request = client.post(
+        f"/api/v1/code/patches/{patch['id']}/pull-request",
+        json={"head_branch_ready": True},
+        headers=admin,
+    )
+    assert pull_request.status_code == 201, pull_request.text
+    record = pull_request.json()
+    assert record["status"] == "blocked"
+    assert record["blocked_reason"] == "github_not_configured"
+    assert record["url"] is None
+    assert record["number"] is None
+
+    repo_actions = {event.action for event in _repo_events(db, repository["id"])}
+    assert {
+        "scan.queued",
+        "scan.started",
+        "scan.succeeded",
+        "investigation.started",
+        "investigation.completed",
+        "agent.scan",
+        "agent.analysis",
+        "agent.planning",
+        "agent.fix",
+        "agent.validation",
+        "agent.review",
+        "patch.submitted",
+        "patch.approved",
+        "pull_request.requested",
+        "pull_request.blocked",
+    } <= repo_actions
+
+    global_events = _global_audit_actions(db)
+    global_actions = {event.action for event in global_events}
+    assert {
+        "code.scan_requested",
+        "code.finding_investigated",
+        "code.fix_proposal_blocked",
+        "code.fix_proposal_generated",
+        "code.patch_approved",
+        "code.pull_request_blocked",
+    } <= global_actions
+    safe_stage_actions = [
+        event
+        for event in global_events
+        if event.action == "code.agent_stage" and str(event.entity_id) == summary["id"]
+    ]
+    assert len(safe_stage_actions) == 6
+
+    db.expire_all()
+    finding_row = db.get(Finding, uuid.UUID(summary["id"]))
+    assert finding_row is not None
+    assert str(finding_row.status) == "in_progress"
+    patch_row = db.get(PatchProposal, uuid.UUID(patch["id"]))
+    assert patch_row is not None
+    assert str(patch_row.status) == "approved"
 
 
 def test_fix_proposal_tightens_loose_equality(client, demo_accounts, db):
