@@ -20,8 +20,12 @@ def capabilities() -> CodeCapabilities:
             "SANDBOX_EXECUTION_ENABLED is false. Repository code is never executed on the "
             "API host; only demo fixtures can produce findings."
         )
-    else:
+    elif not settings.sandbox_runner_url:
         sandbox_reason = "SANDBOX_RUNNER_URL is not set, so no isolated runner is available."
+    else:
+        sandbox_reason = (
+            "SANDBOX_RUNNER_TOKEN is not set, so the runner cannot be authenticated."
+        )
 
     if live_ai:
         ai_note = f"{provider.get('provider')} / {provider.get('model')} is configured."
@@ -34,7 +38,8 @@ def capabilities() -> CodeCapabilities:
     if github:
         pr_reason = (
             "GitHub App credentials are configured. A pull request can only be opened for an "
-            "approved patch whose fix branch has already been pushed."
+            "approved patch after its fix branch is verified to exist on GitHub. AgentOps "
+            "does not generate diffs or push branches automatically."
         )
     else:
         pr_reason = "GitHub App credentials are not configured: " + ", ".join(
@@ -53,4 +58,10 @@ def capabilities() -> CodeCapabilities:
         pull_requests=github,
         pull_request_reason=pr_reason,
         artifact_storage=settings.artifact_store_available,
+        website_scanning=True,
+        website_scanning_note=(
+            "Bounded HTTP probes from the scan worker against the authorized website URL and "
+            "same-host discovered links/assets only. Browser console errors, authenticated pages "
+            "and unrestricted crawling are not supported."
+        ),
     )

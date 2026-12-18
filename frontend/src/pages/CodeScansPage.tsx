@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Beaker, Play, ScanLine, ShieldQuestion } from 'lucide-react';
+import { AlertTriangle, Beaker, Globe, Play, ScanLine, ShieldQuestion } from 'lucide-react';
 import { useAuth } from '@/app/AuthProvider';
 import { api } from '@/lib/api';
-import type { ScanJobSummary } from '@/lib/codeTypes';
+import type { AuditModule, ScanJobSummary } from '@/lib/codeTypes';
 import { humanize, relativeTime } from '@/lib/format';
 import { CapabilityStrip, DemoBadge, RepoLink } from '@/components/code';
 import {
@@ -24,7 +24,7 @@ import {
   Textarea,
 } from '@/components/ui';
 
-type Mode = 'sandbox' | 'demo_fixture';
+type Mode = 'sandbox' | 'demo_fixture' | 'website_health';
 
 const STATUSES = [
   'queued',
@@ -53,6 +53,7 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
   const [commitSha, setCommitSha] = useState('');
   const [mode, setMode] = useState<Mode>('sandbox');
   const [scanners, setScanners] = useState<string[]>([]);
+  const [modules, setModules] = useState<string[]>([]);
   const [reason, setReason] = useState('manual scan');
   const [statusFilter, setStatusFilter] = useState('');
   const [repoFilter, setRepoFilter] = useState('');
@@ -60,6 +61,11 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
 
   const capabilities = useQuery({ queryKey: ['code-capabilities'], queryFn: api.code.capabilities });
   const catalog = useQuery({ queryKey: ['code-scanners'], queryFn: api.code.scanners, staleTime: 300_000 });
+  const auditModules = useQuery({
+    queryKey: ['code-audit-modules'],
+    queryFn: api.code.auditModules,
+    staleTime: 120_000,
+  });
   const repositories = useQuery({
     queryKey: ['code-repositories', 'picker'],
     queryFn: () => api.code.repositories.list({ page_size: 200 }),
@@ -68,6 +74,15 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
   const repository = useMemo(
     () => repositories.data?.items.find((item) => item.id === repositoryId),
     [repositories.data, repositoryId],
+  );
+
+  const repositoryDetail = useQuery({
+    queryKey: ['code-repository', repositoryId],
+    queryFn: () => api.code.repositories.get(repositoryId),
+    enabled: Boolean(repositoryId),
+  });
+  const websiteReady = Boolean(
+    repositoryDetail.data?.website_url && repositoryDetail.data?.website_authorized,
   );
 
   useEffect(() => {
@@ -95,9 +110,10 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
     mutationFn: () =>
       api.code.scans.trigger(repositoryId, {
         mode,
-        branch: branch.trim() || null,
-        commit_sha: commitSha.trim() || null,
-        scanners: scanners.length > 0 ? scanners : null,
+        branch: mode === 'website_health' ? null : branch.trim() || null,
+        commit_sha: mode === 'website_health' ? null : commitSha.trim() || null,
+        scanners: mode === 'website_health' ? null : scanners.length > 0 ? scanners : null,
+        modules: modules.length > 0 ? modules : null,
         reason: reason.trim() || 'manual scan',
       }),
     onSuccess: (result) => {
@@ -123,6 +139,12 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
       current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
     );
 
+  const toggleModule = (key: string) =>
+    setModules((current) =>
+      current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
+    );
+  const moduleOptions: AuditModule[] = auditModules.data ?? [];
+
   if (variant === 'new') {
     return (
       <div className="animate-fade-up">
@@ -131,10 +153,15 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
           title="Scan center"
           description="Queue a scan for one repository. The worker claims jobs atomically; duplicate requests inside five minutes collapse into the existing job."
           actions={
-            <Link to="/code/scans" className="btn-ghost">
-              <ScanLine className="h-4 w-4" />
-              Scan history
-            </Link>
+            <>
+              <Link to="/code/audit" className="btn-ghost">
+                Guided audit
+              </Link>
+              <Link to="/code/scans" className="btn-ghost">
+                <ScanLine className="h-4 w-4" />
+                Scan history
+              </Link>
+            </>
           }
         />
 
@@ -171,9 +198,13 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
                   {repository.is_demo ? <DemoBadge /> : null}
                   <span>{repository.open_findings} open findings</span>
                   <span>· last scan {relativeTime(repository.last_scan_at)}</span>
+                  {repository.website_url ? (
+                    <span>· website {repository.website_url}</span>
+                  ) : null}
                 </div>
               ) : null}
 
+              {mode !== 'website_health' ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Branch" hint="Defaults to the repository's default branch.">
                   <Input
@@ -191,10 +222,11 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
                   />
                 </Field>
               </div>
+              ) : null}
 
               <div>
                 <p className="label">Execution mode</p>
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-2 sm:grid-cols-3">
                   <button
                     type="button"
                     onClick={() => setMode('sandbox')}
@@ -229,8 +261,42 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
                       synthetic everywhere they appear.
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('website_health')}
+                    disabled={!repository || !websiteReady}
+                    className={`flex flex-col items-start gap-1 rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-50 ${
+                      mode === 'website_health'
+                        ? 'border-primary/60 bg-primary/5'
+                        : 'border-line hover:border-line/80'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                      <Globe className="h-3.5 w-3.5 text-primary" />
+                      Authorized website audit
+                    </span>
+                    <span className="text-[11px] leading-snug text-muted">
+                      {capabilities.data?.website_scanning_note ||
+                        'Bounded HTTP probes for availability, TLS, security headers, redirects and same-host links. No unrestricted crawling.'}
+                    </span>
+                  </button>
                 </div>
               </div>
+
+              {mode === 'website_health' && repository && !websiteReady ? (
+                <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-[11px] text-warning">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  This repository has no authorized website URL. An administrator must add a website
+                  URL and confirm testing authorization before a website audit can run.
+                </div>
+              ) : null}
+              {mode === 'website_health' && repository && websiteReady ? (
+                <div className="rounded-lg border border-line bg-elevated/40 px-3 py-2 text-[11px] text-sub">
+                  Target: <span className="mono">{repositoryDetail.data?.website_url}</span> ·
+                  authorization recorded. Probes run from the scan worker with SSRF protections,
+                  private-address blocking, redirect validation and bounded request limits.
+                </div>
+              ) : null}
 
               {mode === 'demo_fixture' && repository && !repository.is_demo ? (
                 <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-[11px] text-warning">
@@ -240,6 +306,7 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
                 </div>
               ) : null}
 
+              {mode !== 'website_health' ? (
               <div>
                 <p className="label">Scanners</p>
                 {catalog.isLoading ? (
@@ -276,6 +343,7 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
                   None selected means the repository's configured scanner set is used.
                 </p>
               </div>
+              ) : null}
 
               <Field label="Reason" hint="Shown in the scan history and the audit trail.">
                 <Textarea
@@ -286,6 +354,47 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
                 />
               </Field>
 
+              <details className="rounded-lg border border-line px-3 py-2">
+                <summary className="cursor-pointer text-xs font-medium text-sub">
+                  Audit modules scope (optional){modules.length > 0 ? ` — ${modules.length} selected` : ''}
+                </summary>
+                <div className="mt-2 space-y-2">
+                  <ErrorNote error={auditModules.error} />
+                  {auditModules.isLoading ? (
+                    <Spinner label="Loading audit modules" />
+                  ) : (
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {moduleOptions.map((module) => (
+                        <label
+                          key={module.key}
+                          className="flex cursor-pointer items-start gap-2 rounded-lg border border-line px-2.5 py-1.5 hover:bg-elevated/40"
+                        >
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 h-3.5 w-3.5 accent-[var(--accent)]"
+                            checked={modules.includes(module.key)}
+                            onChange={() => toggleModule(module.key)}
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-xs font-medium text-ink">
+                              {module.name}
+                            </span>
+                            <span className="block text-[11px] text-muted">
+                              {module.status.replace(/_/g, ' ')} · {module.layer}
+                            </span>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    When set, only scanners allowed by the selected modules run, and the modules are
+                    recorded on the job for scope and reporting. For website audits they are
+                    recorded for reporting only.
+                  </p>
+                </div>
+              </details>
+
               <ErrorNote error={trigger.error} />
 
               <div className="flex items-center justify-end gap-2 border-t border-line pt-3">
@@ -295,7 +404,11 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
                 {canQueue ? (
                   <Button
                     loading={trigger.isPending}
-                    disabled={!repositoryId || trigger.isSuccess}
+                    disabled={
+                      !repositoryId ||
+                      trigger.isSuccess ||
+                      (mode === 'website_health' && !websiteReady)
+                    }
                     onClick={() => trigger.mutate()}
                   >
                     <Play className="h-4 w-4" />
@@ -330,6 +443,10 @@ export function CodeScansPage({ variant = 'history' }: { variant?: 'new' | 'hist
                 <li>
                   Findings are fingerprinted per rule/location so a repeat scan updates the existing
                   record instead of duplicating it.
+                </li>
+                <li>
+                  Website audits probe only the authorized repository URL and same-host links and
+                  assets, recording status codes, redirects, TLS and security headers as evidence.
                 </li>
               </ol>
             </Card>

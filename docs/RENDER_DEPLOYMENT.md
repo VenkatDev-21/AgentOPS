@@ -7,9 +7,13 @@ their disk is ephemeral, and the free database is deleted after 30 days. Vercel'
 free Hobby plan is intended for non-commercial personal projects. Section 11
 lists every limitation and Section 12 describes what a durable deployment needs.
 
-Everything in this repository is already prepared for the Blueprint in
-[`render.yaml`](../render.yaml). Nothing has been created in any Render account
-and nothing has been pushed to a Git remote.
+Everything in this repository is prepared for the Blueprint in
+[`render.yaml`](../render.yaml). The repository is published to GitHub
+(`https://github.com/VenkatDev-21/AgentOPS`, branch `main`) and the Vercel
+production frontend (`agentops-intelligence`) is live at
+`https://agentops-intelligence.vercel.app`. The Render backend deployment is
+still being verified as of the final launch check — run Section 9 once its
+health endpoints stop returning 404.
 
 ---
 
@@ -54,28 +58,16 @@ literal in `render.yaml`: see Section 2.3 and 8.
 
 ## 2. Creating the Blueprint
 
-Render can only deploy from a Git remote, and this working copy is **not a Git
-repository yet** (`git rev-parse --is-inside-work-tree` reports no repository).
-Nothing below has been executed for you, and nothing may be published without
-your approval.
+Render can only deploy from a Git remote. The repository is already published at
+`https://github.com/VenkatDev-21/AgentOPS` on branch `main`, which is the remote
+Render should connect to.
 
-### 2.1 Publish the repository (manual, on your approval)
+### 2.1 Repository state
 
-```powershell
-cd c:\Users\VasuDev\OneDrive\Desktop\AgentOPS
-git init
-git add .
-git status            # review the file list before committing
-git commit -m "chore: initial AgentOPS Intelligence import"
-# create an EMPTY private repository in GitHub/GitLab first, then:
-git remote add origin <your-repository-url>
-git push -u origin main
-```
-
-`.gitignore` already excludes `.env`, `*.db`, `storage/`, `node_modules/`,
-`dist/`, and the token-bearing files in `.audit/` (`*_token.txt`,
-`login_*.json`). The reports in `.audit/` are intentionally tracked; they
-contain no credentials.
+No `git init` or first push is needed. `.gitignore` excludes `.env`, `*.db`,
+`storage/`, `node_modules/`, `dist/`, and the whole `.audit/` directory, so local
+audit evidence, generated reports and any local token-bearing files stay out of
+Git. Keep it that way.
 
 ### 2.2 Create the Blueprint
 
@@ -93,21 +85,22 @@ successful boot (removing `BOOTSTRAP_ADMIN_*`, Section 7).
 ### 2.3 Service names are load-bearing
 
 A Blueprint **cannot interpolate** one service's URL into another service's
-environment variables, and it cannot know the Vercel origin at all (the Vercel
-project does not exist yet). Four values therefore have to be stated by hand:
+environment variables, and it cannot know the Vercel origin at all. The Vercel
+project already exists (`agentops-intelligence`, live at
+`https://agentops-intelligence.vercel.app`), so four values have to be stated
+(or verified) by hand:
 
 | Where | Value | How it is set |
 | --- | --- | --- |
-| Vercel env `VITE_API_BASE_URL` | `https://agentops-intelligence-api.onrender.com/api/v1` | Vercel dashboard |
+| Vercel env `VITE_API_BASE_URL` | `https://agentops-intelligence-api.onrender.com/api/v1` | Vercel project (already configured) |
 | `frontend/vercel.json` CSP `connect-src` | `https://agentops-intelligence-api.onrender.com` | committed file |
-| Render `FRONTEND_ORIGIN` | `https://<project>.vercel.app` | prompted at Blueprint creation |
-| Render `CORS_ORIGINS` | `["https://<project>.vercel.app"]` | prompted at Blueprint creation |
+| Render `FRONTEND_ORIGIN` | `https://agentops-intelligence.vercel.app` | prompted at Blueprint creation |
+| Render `CORS_ORIGINS` | `["https://agentops-intelligence.vercel.app"]` | prompted at Blueprint creation |
 
-Decide the Vercel project name **before** creating the Blueprint: the production
-domain is derived from it (`<project>.vercel.app`), so the two prompted origins
-can be filled in immediately. If the Vercel name is taken it will assign a
-different domain — then correct `FRONTEND_ORIGIN` and `CORS_ORIGINS` in the
-Render dashboard (Environment → edit → save; the service redeploys).
+Use the exact production domain — no trailing slash, no wildcard. If the Vercel
+production domain changes, correct `FRONTEND_ORIGIN` and `CORS_ORIGINS` in the
+Render dashboard (Environment → edit → save; the service redeploys) and update
+`VITE_API_BASE_URL` only if the API hostname changed.
 
 If the Render **API** name is taken instead, Render appends a suffix. Rename the
 service in `render.yaml`, then update `VITE_API_BASE_URL` in Vercel and the CSP
@@ -116,17 +109,17 @@ fails closed (the browser blocks the call); it never silently points elsewhere.
 
 ### 2.4 Deployment order
 
-The order matters because each side needs the other's address:
+Vercel is already deployed and points at the Render API, so the remaining order
+is:
 
-1. **Render first.** Apply the Blueprint (database + API). Paste the Vercel
-   origin you chose into `FRONTEND_ORIGIN` and `CORS_ORIGINS`. Wait for
+1. **Apply the Render Blueprint** (database + API) with
+   `FRONTEND_ORIGIN=https://agentops-intelligence.vercel.app` and
+   `CORS_ORIGINS=["https://agentops-intelligence.vercel.app"]`. Wait for
    `/api/v1/health/ready` to report ready.
-2. **Then Vercel.** Import the same repository, set the root directory to
-   `frontend`, and add `VITE_API_BASE_URL` (Section 3). Deploy.
-3. **Then reconcile.** Confirm the Vercel production domain matches what you
-   typed in step 1. If it differs, update `FRONTEND_ORIGIN` and `CORS_ORIGINS`
-   in Render (the CSP `connect-src` only names the API, so it does not change).
-4. **Verify** with Section 9 before showing it to anyone.
+2. **Reconcile.** Confirm the Vercel production domain matches the origin typed
+   into Render. If it differs, update `FRONTEND_ORIGIN` and `CORS_ORIGINS` in
+   Render (the CSP `connect-src` only names the API, so it does not change).
+3. **Verify** with Section 9 before showing it to anyone.
 
 ---
 
@@ -314,7 +307,7 @@ Onboard everyone else through **People & roles → Invite**
 
 ## 8. Domains and HTTPS
 
-* **Frontend:** the Vercel production domain (`<project>.vercel.app`, or a custom
+* **Frontend:** the Vercel production domain (`agentops-intelligence.vercel.app`, or a custom
   domain you attach). Vercel terminates TLS and serves HTTPS by default.
 * **Backend:** the assigned `onrender.com` hostname. Render terminates TLS at its
   edge and redirects HTTP to HTTPS. The app performs no HTTP→HTTPS redirect of
@@ -341,13 +334,16 @@ Onboard everyone else through **People & roles → Invite**
 
 ```powershell
 curl.exe -i https://agentops-intelligence-api.onrender.com/health
+curl.exe -i https://agentops-intelligence-api.onrender.com/api/v1/health
 curl.exe -i https://agentops-intelligence-api.onrender.com/api/v1/health/ready
 ```
 
-Expected: `200` and `{"status":"ok", …}` from both. `503` from `/health/ready`
-means the database probe failed — see Section 10. A first request after
-inactivity may take ~1 minute (cold start); Render's health check waits for the
-instance to boot.
+Expected: `200` and `{"status":"ok", …}` from all three. The two liveness probes
+(`/health` and `/api/v1/health`) only confirm the API process is up;
+`/api/v1/health/ready` proves the database and LLM components are usable and
+returns `503` when the database probe fails — see Section 10. A first request
+after inactivity may take ~1 minute (cold start); Render's health check waits
+for the instance to boot.
 
 ### 9.2 Frontend (Vercel)
 
@@ -449,7 +445,7 @@ logins, bootstrap, invitations and approvals.
 | Workers | No free background worker | Worker not deployed; scan jobs stay queued |
 | Frontend host (Vercel Hobby) | Free, 100 GB bandwidth/month, 100 deployments/day | Personal, non-commercial use only; no team seats. A commercial submission needs a paid Vercel plan |
 | Bandwidth/builds | 100 GB/month, 500 build minutes (workspace-wide) | Fine for a demo |
-| Instance hours | 750 free hours/month per workspace | One Render service exists now, so a single always-on API stays inside the pool (~720 h); sleep behaviour keeps a demo well under it |
+| Instance hours | 750 free hours/month per workspace | The Blueprint provisions one Render web service, so a single always-on API stays inside the pool (~720 h); sleep behaviour keeps a demo well under it |
 
 Explicitly out of scope on the free plan: durable storage, high availability,
 backups, TLS certificates you control, log retention beyond the dashboard's

@@ -1,12 +1,13 @@
 import type { Role } from '@/lib/types';
 
 /**
- * Each role is a different workspace, not just a permission set: the accent,
- * the home screen and the navigation order all change with the signed-in person.
+ * Two roles, two responsibilities: administrators govern access and
+ * configuration, developers investigate findings and ship fixes. The accent
+ * changes with the signed-in person; the workspace itself is the same.
  */
 export interface RoleProfile {
   id: Role;
-  designation: 'Admin' | 'Engineer' | 'Viewer';
+  designation: 'Admin' | 'Developer';
   workspace: string;
   tagline: string;
   accent: string;
@@ -17,34 +18,25 @@ export const ROLE_PROFILES: Record<Role, RoleProfile> = {
   admin: {
     id: 'admin',
     designation: 'Admin',
-    workspace: 'Command deck',
-    tagline: 'Governance, access and audit across the organisation',
+    workspace: 'Administration',
+    tagline: 'Governance, access and audit across the organization',
     accent: '#8F7CFF',
     accentSecondary: '#25C6DA',
   },
   engineer: {
     id: 'engineer',
-    designation: 'Engineer',
-    workspace: 'Response cockpit',
-    tagline: 'Declare, investigate and remediate live incidents',
+    designation: 'Developer',
+    workspace: 'Workspace',
+    tagline: 'Diagnose issues, review evidence and approve fixes',
     accent: '#2BD4B0',
     accentSecondary: '#25C6DA',
-  },
-  viewer: {
-    id: 'viewer',
-    designation: 'Viewer',
-    workspace: 'Signal room',
-    tagline: 'A read-only briefing on service health and outcomes',
-    accent: '#E8AA4A',
-    accentSecondary: '#8FB6FF',
   },
 };
 
 export function primaryRole(roles: string[] | undefined): Role {
-  if (!roles) return 'viewer';
+  if (!roles) return 'engineer';
   if (roles.includes('admin')) return 'admin';
-  if (roles.includes('engineer')) return 'engineer';
-  return 'viewer';
+  return 'engineer';
 }
 
 export function roleProfile(roles: string[] | undefined): RoleProfile {

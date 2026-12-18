@@ -146,5 +146,85 @@ class UsageRepository(BaseRepository[LLMUsageRecord]):
             for row in self.db.execute(stmt).all()
         ]
 
+    def status_groups(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        start: datetime | None = None,
+        run_ids: list[uuid.UUID] | None = None,
+    ) -> list[dict]:
+        """Usage rows grouped for accounting-state classification.
+
+        Groups by run/step/agent/model and whether the legacy row has tokens so
+        readers can classify rows exactly once without double counting.
+        """
+        has_tokens = (
+            func.coalesce(LLMUsageRecord.prompt_tokens, 0)
+            + func.coalesce(LLMUsageRecord.completion_tokens, 0)
+            > 0
+        )
+        stmt = (
+            select(
+                LLMUsageRecord.agent_run_id,
+                LLMUsageRecord.agent_step_id,
+                LLMUsageRecord.agent_name,
+                LLMUsageRecord.model,
+                LLMUsageRecord.usage_status,
+                has_tokens.label("has_tokens"),
+                func.count(LLMUsageRecord.id),
+            )
+            .where(LLMUsageRecord.organization_id == organization_id)
+            .group_by(
+                LLMUsageRecord.agent_run_id,
+                LLMUsageRecord.agent_step_id,
+                LLMUsageRecord.agent_name,
+                LLMUsageRecord.model,
+                LLMUsageRecord.usage_status,
+                has_tokens,
+            )
+        )
+        if start is not None:
+            stmt = stmt.where(LLMUsageRecord.created_at >= start)
+        if run_ids is not None:
+            if not run_ids:
+                return []
+            stmt = stmt.where(LLMUsageRecord.agent_run_id.in_(run_ids))
+        return [
+            {
+                "agent_run_id": row[0],
+                "agent_step_id": row[1],
+                "agent_name": row[2],
+                "model": row[3],
+                "usage_status": row[4],
+                "has_tokens": bool(row[5]),
+                "count": int(row[6]),
+            }
+            for row in self.db.execute(stmt).all()
+        ]
+
+    def agent_model_calls(
+        self, organization_id: uuid.UUID
+    ) -> list[tuple[str | None, str, int]]:
+        """Non-empty calls grouped by agent and model, for pricing checks."""
+        stmt = (
+            select(
+                LLMUsageRecord.agent_name,
+                LLMUsageRecord.model,
+                func.count(LLMUsageRecord.id),
+            )
+            .where(
+                LLMUsageRecord.organization_id == organization_id,
+                or_(
+                    LLMUsageRecord.prompt_tokens > 0,
+                    LLMUsageRecord.completion_tokens > 0,
+                ),
+            )
+            .group_by(LLMUsageRecord.agent_name, LLMUsageRecord.model)
+        )
+        return [
+            (row[0], row[1], int(row[2]))
+            for row in self.db.execute(stmt).all()
+        ]
+
 
 __all__ = ["AuditRepository", "UsageRepository"]

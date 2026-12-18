@@ -54,6 +54,10 @@ export function AuditPage() {
     usageSummary.data && usageSummary.data.calls > 0
       ? ((usageSummary.data.calls - usageSummary.data.failures) / usageSummary.data.calls) * 100
       : null;
+  const unpricedCalls = usageSummary.data?.unpriced_calls ?? 0;
+  const usageUnknownCalls = usageSummary.data?.usage_unknown_calls ?? 0;
+  const costIncomplete =
+    usageSummary.data?.cost_complete === false || unpricedCalls > 0 || usageUnknownCalls > 0;
 
   return (
     <div className="animate-fade-up">
@@ -78,13 +82,21 @@ export function AuditPage() {
         <Stat
           label="Model calls"
           value={formatNumber(usageSummary.data?.calls ?? 0)}
-          hint={`${formatNumber(usageSummary.data?.total_tokens ?? 0)} tokens`}
+          hint={
+            usageUnknownCalls > 0
+              ? `${formatNumber(usageSummary.data?.total_tokens ?? 0)} known tokens · ${formatNumber(usageUnknownCalls)} unknown-usage calls excluded`
+              : `${formatNumber(usageSummary.data?.total_tokens ?? 0)} tokens`
+          }
           icon={<Activity className="h-4 w-4" />}
         />
         <Stat
           label="Model spend"
           value={formatCost(usageSummary.data?.estimated_cost_usd ?? 0)}
-          hint="estimated, provider-agnostic"
+          hint={
+            costIncomplete
+              ? `cost incomplete · ${formatNumber(unpricedCalls)} unpriced, ${formatNumber(usageUnknownCalls)} unknown-usage calls excluded`
+              : 'estimated, provider-agnostic'
+          }
           icon={<Coins className="h-4 w-4" />}
         />
         <Stat
@@ -145,10 +157,22 @@ export function AuditPage() {
                   <li key={row.agent_name} className="px-5 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs text-ink">{humanize(row.agent_name)}</p>
-                      <span className="text-[11px] text-muted">{formatCost(row.estimated_cost_usd)}</span>
+                      <span className="text-[11px] text-muted">
+                        {formatCost(row.estimated_cost_usd)}
+                        {row.cost_complete === false ? (
+                          <span className="text-warning"> · incomplete</span>
+                        ) : null}
+                      </span>
                     </div>
                     <p className="text-[10px] text-muted">
-                      {formatNumber(row.calls)} calls · {formatNumber(row.total_tokens)} tokens
+                      {formatNumber(row.calls)} calls · {formatNumber(row.total_tokens)}{' '}
+                      {(row.usage_unknown_calls ?? 0) > 0 ? 'known tokens' : 'tokens'}
+                      {(row.unpriced_calls ?? 0) > 0
+                        ? ` · ${formatNumber(row.unpriced_calls)} unpriced`
+                        : ''}
+                      {(row.usage_unknown_calls ?? 0) > 0
+                        ? ` · ${formatNumber(row.usage_unknown_calls)} unknown usage`
+                        : ''}
                     </p>
                   </li>
                 ))}
@@ -325,9 +349,46 @@ export function AuditPage() {
                             <span className="text-muted"> / {row.model}</span>
                           </td>
                           <td className="text-[11px] text-muted">{humanize(row.operation)}</td>
-                          <td className="text-right text-xs">{formatNumber(row.total_tokens)}</td>
+                          <td className="text-right text-xs">
+                            {row.pricing_status === 'usage_unknown' ? (
+                              <span
+                                className="text-warning"
+                                title="Provider did not return token usage metadata"
+                              >
+                                Unknown
+                              </span>
+                            ) : (
+                              formatNumber(row.total_tokens)
+                            )}
+                          </td>
                           <td className="text-right text-xs">{formatMs(row.latency_ms)}</td>
-                          <td className="text-right text-xs">{formatCost(row.estimated_cost_usd)}</td>
+                          <td className="text-right text-xs">
+                            {row.pricing_status === 'unpriced' ? (
+                              <span
+                                className="text-warning"
+                                title="No verified price for this model; cost is unknown"
+                              >
+                                Unpriced
+                              </span>
+                            ) : row.pricing_status === 'usage_unknown' ? (
+                              <span
+                                className="text-warning"
+                                title="Provider did not return usage metadata; cost cannot be determined"
+                              >
+                                Unknown
+                              </span>
+                            ) : (
+                              <span
+                                title={
+                                  row.pricing_status === 'zero_usage'
+                                    ? 'Provider explicitly reported zero token usage'
+                                    : undefined
+                                }
+                              >
+                                {formatCost(row.estimated_cost_usd)}
+                              </span>
+                            )}
+                          </td>
                           <td>
                             {row.success ? (
                               <span className="chip border-success/30 bg-success/10 text-success">ok</span>

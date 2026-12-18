@@ -21,6 +21,10 @@ export interface CodeCapabilities {
   ai_note: string;
   pull_requests: boolean;
   pull_request_reason: string;
+  artifact_storage?: boolean;
+  /** Optional deployment capability flags; older servers omit these. */
+  website_scanning?: boolean;
+  website_scanning_note?: string;
 }
 
 export interface CodeSummary {
@@ -70,8 +74,11 @@ export interface RepositorySummary {
   scan_enabled: boolean;
   is_private: boolean;
   is_demo: boolean;
+  detected_manifests?: string[];
   html_url: string | null;
   last_scan_at: string | null;
+  website_url?: string | null;
+  last_website_scan_at?: string | null;
   created_at: string;
   open_findings: number;
   critical_findings: number;
@@ -84,6 +91,8 @@ export interface RepositoryDetail extends RepositorySummary {
   scan_config: Record<string, unknown>;
   installation_id: string | null;
   github_linked: boolean;
+  website_authorized?: boolean;
+  website_scan_status?: string | null;
   findings_total: number;
   patches_awaiting_approval: number;
   capabilities: CodeCapabilities;
@@ -119,6 +128,14 @@ export interface ScanJobSummary {
   summary: Record<string, unknown>;
   is_demo: boolean;
   created_at: string;
+  /** Audit module keys requested for this scan; older servers omit this. */
+  audit_modules?: string[];
+}
+
+export interface ScanBlockedCheck {
+  scanner: string;
+  status: string;
+  reason: string;
 }
 
 export interface ScanJobDetail extends ScanJobSummary {
@@ -126,6 +143,10 @@ export interface ScanJobDetail extends ScanJobSummary {
   executions: ScanExecution[];
   findings_created: number;
   findings_updated: number;
+  stage?: string;
+  checks_total?: number;
+  checks_completed?: number;
+  blocked_checks?: ScanBlockedCheck[];
 }
 
 export interface ScanTriggerResponse {
@@ -160,6 +181,11 @@ export interface FindingSummary {
   last_seen_at: string;
   assigned_to: ActorRef | null;
   is_demo: boolean;
+  affected_layers?: string[];
+  primary_layer?: string;
+  business_impact?: string;
+  false_positive_considerations?: string[];
+  detection_source?: string;
 }
 
 export interface FindingOccurrence {
@@ -208,6 +234,7 @@ export interface PatchSummary {
   generated_by: string;
   provider: string;
   validation_status: string | null;
+  validation_blocked?: boolean;
   created_at: string;
 }
 
@@ -262,6 +289,22 @@ export interface CodeInvestigation {
   error: string | null;
   created_at: string;
   ai_generated: boolean;
+  affected_component?: string;
+  business_impact?: string;
+  recommended_remediation?: string;
+  validation_steps?: string[];
+  auto_remediation_safe?: boolean;
+  requires_manual_investigation?: boolean;
+  affected_layers?: string[];
+  analysis_mode?: string;
+  issue?: string;
+  why_happening?: string;
+  technical_root_cause?: string;
+  where_exactly?: string;
+  supporting_evidence?: string[];
+  security_impact?: string;
+  confidence_analysis?: string;
+  developer_action?: string[];
 }
 
 export interface CodeInvestigationSummary extends CodeInvestigation {
@@ -288,6 +331,42 @@ export interface PullRequestRecord {
   last_synced_at: string | null;
 }
 
+export interface SourceVerificationCreate {
+  file_path: string;
+  start_line: number;
+  end_line?: number | null;
+  commit_sha?: string;
+  repository_url?: string;
+  affected_directives?: string[];
+  token?: string;
+  script_execution_relaxed?: boolean | null;
+  verification_method?: string;
+  notes?: string;
+  current_line?: string;
+  recommended_line?: string;
+  suggested_diff?: string;
+}
+
+export interface SourceVerificationResponse {
+  verified: boolean;
+  file_path: string;
+  start_line: number;
+  end_line?: number | null;
+  commit_sha: string;
+  repository_url: string;
+  affected_directives: string[];
+  token: string;
+  script_execution_relaxed?: boolean | null;
+  verification_method: string;
+  notes: string;
+  current_line: string;
+  recommended_line: string;
+  suggested_diff: string;
+  verified_by: ActorRef | null;
+  verified_at: string | null;
+  event_id: string | null;
+}
+
 export interface FindingDetail extends FindingSummary {
   description: string;
   snippet: string;
@@ -301,11 +380,13 @@ export interface FindingDetail extends FindingSummary {
   comments: FindingComment[];
   patches: PatchSummary[];
   investigations: CodeInvestigation[];
+  source_verification?: SourceVerificationResponse | null;
 }
 
 export interface PatchDetail extends PatchSummary {
   diff: string;
   rationale: string;
+  validation_summary?: Record<string, unknown>;
   files: PatchFile[];
   validations: PatchValidation[];
   approvals: PatchApproval[];
@@ -356,6 +437,155 @@ export interface GithubDiscovery {
   total: number;
   repositories: GithubRepoSelection[];
   note: string;
+}
+
+export interface FixProposalRequest {
+  instructions?: string;
+  file_content?: string;
+  base_commit_sha?: string;
+}
+
+export type AuditModuleStatus =
+  | 'supported'
+  | 'partial'
+  | 'requires_configuration'
+  | 'unsupported';
+
+export interface AuditCheck {
+  key: string;
+  name: string;
+  status: 'supported' | 'requires_configuration' | 'unsupported';
+  mode: string;
+  note: string;
+}
+
+export interface AuditModule {
+  key: string;
+  name: string;
+  description: string;
+  layer: string;
+  status: AuditModuleStatus;
+  checks: AuditCheck[];
+  scanners: string[];
+  requirements: string[];
+  notes: string;
+}
+
+export interface WebsiteTestRequest {
+  url: string;
+  authorized: boolean;
+}
+
+export interface WebsiteTestResponse {
+  valid: boolean;
+  normalized_url: string | null;
+  host: string | null;
+  authorization_confirmed: boolean;
+  connection_test: string;
+  reachability: string;
+  eligible_for_website_audit: boolean;
+  limitations: string[];
+  note: string;
+  error: string | null;
+}
+
+export interface GithubConnectionTestResponse {
+  configured: boolean;
+  verified: boolean;
+  installation_id: number;
+  account_login: string | null;
+  account_type: string | null;
+  permissions: Record<string, unknown>;
+  repository_selection: string | null;
+  status: string;
+  last_synced_at: string | null;
+  message: string;
+}
+
+export interface DeveloperPromptResponse {
+  finding_id: string;
+  rule_id: string;
+  title: string;
+  severity: string;
+  confidence: number;
+  category: string;
+  affected_layers: string[];
+  primary_layer: string;
+  analysis_mode: string;
+  provider: string;
+  ai_generated: boolean;
+  recommended_solution: string;
+  location_verified: boolean;
+  location: string;
+  implementation_explanation: string;
+  developer_prompt: string;
+  patch_available: boolean;
+  suggested_patch: string | null;
+  patch_id: string | null;
+  test_cases: string[];
+  validation_instructions: string[];
+  regression_risk: string;
+  limitations: string[];
+  source_verification?: SourceVerificationResponse | null;
+}
+
+export interface AuditReportFinding {
+  finding_id: string;
+  rule_id: string;
+  title: string;
+  severity: string;
+  confidence: number;
+  category: string;
+  status: string;
+  scanner: string;
+  kind: string;
+  repository_full_name: string;
+  affected_layers: string[];
+  primary_layer: string;
+  location: string;
+  file_path: string;
+  start_line: number | null;
+  end_line: number | null;
+  evidence: Record<string, unknown>;
+  description: string;
+  business_impact: string;
+  false_positive_considerations: string[];
+  detection_source: string;
+  root_cause: string;
+  developer_instructions: string[];
+  recommended_remediation: string;
+  suggested_fix: string | null;
+  validation_status: string;
+  last_seen_at: string | null;
+}
+
+export interface AuditReportValidation {
+  sandbox_available: boolean;
+  sandbox_note: string;
+  static_only_note: string;
+  patches_total: number;
+  patches_blocked: number;
+  patches_passed: number;
+  patches_pending: number;
+}
+
+export interface AuditReportResponse {
+  generated_at: string;
+  generated_by: string;
+  scope_repository_id: string | null;
+  scope_repository_full_name: string;
+  targets: string[];
+  executive_summary: string;
+  counts_by_severity: Record<string, number>;
+  counts_by_layer: Record<string, number>;
+  counts_by_status: Record<string, number>;
+  findings: AuditReportFinding[];
+  modules: AuditModule[];
+  unsupported_checks: string[];
+  validation: AuditReportValidation;
+  recommendations: string[];
+  residual_risks: string[];
+  markdown: string;
 }
 
 export interface CodeAuditEvent {

@@ -23,8 +23,7 @@ const DEMO_ACCOUNTS_ENABLED =
 
 const DEMO_ACCOUNTS = [
   { role: 'Administrator', email: 'admin@agentops.dev', password: 'Admin@12345' },
-  { role: 'Engineer', email: 'engineer@agentops.dev', password: 'Engineer@12345' },
-  { role: 'Viewer', email: 'viewer@agentops.dev', password: 'Viewer@12345' },
+  { role: 'Developer', email: 'engineer@agentops.dev', password: 'Engineer@12345' },
 ];
 
 export function LoginPage() {
@@ -66,28 +65,28 @@ export function LoginPage() {
             <div>
               <p className="text-base font-semibold tracking-tight text-ink">AgentOps Intelligence</p>
               <p className="text-[11px] uppercase tracking-[0.18em] text-muted">
-                Autonomous incident response
+                Application &amp; deployment troubleshooting
               </p>
             </div>
           </div>
 
           <h1 className="text-balance text-3xl font-semibold leading-tight tracking-tight text-ink">
-            Investigate faster.
+            Diagnose faster.
             <br />
-            Resolve smarter.
+            Fix with confidence.
             <br />
-            <span className="text-primary">Operate confidently.</span>
+            <span className="text-primary">Human approval first.</span>
           </h1>
           <p className="mt-4 max-w-md text-sm leading-relaxed text-sub">
-            Seven coordinated agents read your telemetry, build an evidence trail, propose a
-            remediation plan and stop for human approval before anything is executed.
+            Connect your website and repository, run universal diagnostics, trace root causes and
+            generate reviewable fixes. Nothing changes without human approval.
           </p>
 
           <ul className="mt-8 space-y-3 text-sm text-sub">
             {[
-              ['Evidence-first investigations', 'Every claim links back to a log, alert or runbook passage.'],
-              ['Human approval gate', 'Sensitive actions wait for an engineer — always.'],
-              ['Simulated execution', 'Nothing touches production; verification is reproducible.'],
+              ['Evidence-first diagnostics', 'Every finding links back to scanner output and source location.'],
+              ['Human approval before changes', 'Patch approval stays separate from validation and pull requests — always.'],
+              ['Honest validation', 'Checks report exactly what ran, what was unsupported and what stayed static.'],
             ].map(([title, detail]) => (
               <li key={title} className="flex gap-3">
                 <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
@@ -107,7 +106,8 @@ export function LoginPage() {
             </p>
             <h2 className="mt-1 text-xl font-semibold tracking-tight text-ink">Welcome back</h2>
             <p className="mt-1 text-sm text-sub">
-              Use your workspace credentials. Roles are enforced by the API, not the browser.
+              Use your workspace credentials. Admin and Developer roles are enforced by the API, not
+              the browser.
             </p>
           </div>
 

@@ -80,7 +80,7 @@ def test_counters_are_shared_between_backend_instances(shared_store):
 
 
 def test_login_brute_force_is_stopped_per_account(client, demo_accounts, shared_store):
-    credentials = demo_accounts["viewer"]
+    credentials = demo_accounts["engineer"]
     for _ in range(10):
         response = client.post(
             "/api/v1/auth/login",
@@ -97,13 +97,13 @@ def test_login_brute_force_is_stopped_per_account(client, demo_accounts, shared_
 
 
 def test_shared_ip_is_not_locked_out_by_one_account(client, demo_accounts, shared_store):
-    """After the viewer account is limited, another account from the same
+    """After one account is limited, another account from the same
     address must still be able to sign in (shared-NAT requirement)."""
-    viewer = demo_accounts["viewer"]
+    limited = demo_accounts["engineer"]
     for _ in range(10):
         client.post(
             "/api/v1/auth/login",
-            json={"email": viewer["email"], "password": "WrongPassword1"},
+            json={"email": limited["email"], "password": "WrongPassword1"},
         )
 
     admin = demo_accounts["admin"]

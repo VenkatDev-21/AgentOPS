@@ -8,6 +8,7 @@ from datetime import datetime
 from pydantic import BaseModel
 
 from app.db.models.audit import AuditEvent, LLMUsageRecord
+from app.llm.client import persisted_usage_status
 
 
 class AuditEventResponse(BaseModel):
@@ -65,6 +66,7 @@ class LLMUsageResponse(BaseModel):
     total_tokens: int
     latency_ms: int
     estimated_cost_usd: float
+    pricing_status: str
     success: bool
     error_message: str | None
     created_at: datetime
@@ -83,6 +85,12 @@ class LLMUsageResponse(BaseModel):
             total_tokens=record.total_tokens,
             latency_ms=record.latency_ms,
             estimated_cost_usd=record.estimated_cost_usd,
+            pricing_status=persisted_usage_status(
+                record.model,
+                record.prompt_tokens,
+                record.completion_tokens,
+                record.usage_status,
+            ),
             success=record.success,
             error_message=record.error_message,
             created_at=record.created_at,
@@ -94,6 +102,12 @@ class AgentUsageBreakdown(BaseModel):
     calls: int
     total_tokens: int
     estimated_cost_usd: float
+    unpriced_calls: int = 0
+    priced_calls: int = 0
+    zero_usage_calls: int = 0
+    usage_unknown_calls: int = 0
+    # True only when every call is priced or provider-confirmed zero usage.
+    cost_complete: bool = True
 
 
 class UsageSummary(BaseModel):
@@ -102,6 +116,13 @@ class UsageSummary(BaseModel):
     estimated_cost_usd: float
     average_latency_ms: float
     failures: int
+    unpriced_calls: int = 0
+    priced_calls: int = 0
+    zero_usage_calls: int = 0
+    usage_unknown_calls: int = 0
+    # ``estimated_cost_usd`` is a known subtotal; unknown/unpriced calls are not
+    # silently counted as free, so include this flag alongside any total.
+    cost_complete: bool = True
     by_agent: list[AgentUsageBreakdown]
 
 

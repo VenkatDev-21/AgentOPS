@@ -1,23 +1,18 @@
-# AgentOps Intelligence
+# AgentOPS
 
-> **Investigate Faster. Resolve Smarter. Operate Confidently.**
+> **Evidence First. AI Second. Human Approval Before Changes.**
 
-An incident-response platform where a seven-agent LangGraph workflow investigates an
-incident, proposes a remediation plan, waits for a named human to approve it, executes
-the plan against a **simulated** environment, verifies the outcome and writes the report.
+AgentOPS is an AI-assisted application and deployment troubleshooting platform. It connects
+your repositories and web endpoints, runs deterministic static analysis and bounded website
+audits, investigates findings with a labelled AI provider (or a deterministic offline
+fallback), and proposes fixes that **require named human approval** before anything is
+validated further or turned into a pull request. Nothing is executed on the API host, nothing
+is auto-merged, and nothing is auto-deployed.
 
-This is a response workflow, not a chat. Every step persists its inputs, outputs, tools
-and evidence, so a reviewer can replay the reasoning and an auditor can prove who
-approved what.
-
-The same platform now carries **Code Intelligence**: GitHub-connected repositories, a
-scan queue with an isolated-execution gate, a deduplicating findings engine, AI
-investigations and a human-gated patch pipeline that ends in real pull requests — every
-step honest about what the deployment can actually do.
-
-- **Backend** — FastAPI, SQLAlchemy 2, Alembic, Pydantic v2, LangGraph, Pytest
+- **Backend** — FastAPI, SQLAlchemy 2, Alembic, Pydantic v2, Pytest, Ruff
 - **Frontend** — React 18 + TypeScript + Vite, Tailwind, Recharts, TanStack Query
-- **Defaults to offline** — deterministic mock LLM, no API key, no network egress
+- **Defaults to offline** — deterministic `mock` LLM, no API key, no network egress
+- **Roles** — Admin and Developer (stored as `engineer` in the database and API)
 
 ---
 
@@ -32,10 +27,10 @@ python -m venv .venv
 pip install -r requirements.txt -r requirements-dev.txt
 Copy-Item .env.example .env          # edit SECRET_KEY if you like
 alembic upgrade head                 # create the schema
-python -m app.seed                   # demo organization, roles and three accounts
+python -m app.seed                   # demo organization, roles and two accounts
 uvicorn app.main:app --reload        # http://127.0.0.1:8000/docs
 
-# second terminal, same venv: the scan worker for Code Intelligence
+# second terminal, same venv: the scan worker
 .\.venv\Scripts\python.exe -m app.worker.scan_worker --interval 2
 ```
 
@@ -54,9 +49,8 @@ Vite proxies `/api` to `http://localhost:8000`, so the browser stays same-origin
 
 | Role | Email | Password | Can do |
 | ---- | ----- | -------- | ------ |
-| Admin | `admin@agentops.dev` | `Admin@12345` | everything, including the audit trail and user roles |
-| Engineer | `engineer@agentops.dev` | `Engineer@12345` | investigate, approve remediation, resolve incidents |
-| Viewer | `viewer@agentops.dev` | `Viewer@12345` | read-only |
+| Admin | `admin@agentops.dev` | `Admin@12345` | everything, including people & roles, audit trail, repository registration, GitHub App and code settings |
+| Developer | `engineer@agentops.dev` | `Engineer@12345` | trigger scans, investigate findings, propose/validate/decide fixes, open pull requests, read all project data |
 
 These exist only in a database seeded by `python -m app.seed`. The seed refuses to run
 when `APP_ENV=production`, so a production database has no default credentials at all.
@@ -66,7 +60,7 @@ and its passwords out of the bundle. A deliberate demo image can opt back in wit
 `docker compose build --build-arg VITE_DEMO_ACCOUNTS=true frontend` — do not do that for
 an image other people can reach.
 
-### 4. Docker (PostgreSQL + API + nginx)
+### 4. Docker (PostgreSQL + API + worker + nginx)
 
 ```powershell
 Copy-Item .env.example .env          # next to docker-compose.yml
@@ -75,141 +69,112 @@ docker compose up --build            # http://localhost:8080
 
 `docker compose` runs PostgreSQL 16, the API (migrations applied by
 `backend/docker-entrypoint.sh`), the scan worker and an nginx image serving the built SPA
-with `/api` proxied to the backend. The stack was brought up locally and all four
-containers report healthy: `backend` and `frontend` from their image health checks, `db`
-from `pg_isready`, and `worker` from a process check because it never serves HTTP. A real
-deployment still needs its own smoke test.
+with `/api` proxied to the backend.
+
+---
+
+## What the product does
+
+| Area | Capability |
+| ---- | ---------- |
+| **Dashboard** | Portfolio summary from real database aggregates: repository count, findings by severity/status, 14-day trend, pending approvals. |
+| **Projects** | Register repositories (manual or synced from a GitHub App installation), edit language/scanners/website URL, disconnect, and open a repository's scans and findings. |
+| **Analysis** | Guided audit workflow (`/code/audit`) over the selected repository, scan launcher and history, scan detail with executions/blocked reasons/artifacts, website audit (`website_health` mode, explicit authorization + SSRF guard), audit modules catalog, and the final audit report. |
+| **Findings & Fixes** | Filterable findings explorer, finding detail with occurrences/timeline/comments/investigations, fix proposals with unified diffs, static validation, approvals, pull-request records, and the approval queue. |
+| **Integrations** | GitHub App status and connection, provider connections (GitHub / Vercel / Render / Neon), and admin-only GitHub installation management. |
+| **Settings** | Profile, password change, admin-only people & roles, invitations, audit trail with LLM usage ledger, and admin-only code settings. |
+
+### Pipeline
+
+1. **Register** a repository (Admin) — manual entry or GitHub App installation sync.
+2. **Scan** (Developer) — queued in SQLite/PostgreSQL and executed by the worker. Demo
+   repositories replay labelled fixtures (`is_demo=true`); real repositories require a
+   provisioned sandbox runner and are recorded `blocked` with an explicit reason until then.
+   Sandbox scans never execute repository code on the API host or worker.
+3. **Findings** — normalized, fingerprinted, deduplicated, secret-redacted, and tracked with
+   occurrences and timeline events.
+4. **Investigate** — Gemini when configured (`LLM_PROVIDER=gemini`), otherwise the
+   deterministic offline provider. Every result is labelled with provider, model and
+   `ai_generated`.
+5. **Fix proposal** — unified diffs with static validation evidence. High-risk domains
+   (authentication, payments, database, infrastructure, security) and `WEBSITE-*` findings
+   are never auto-remediated and require manual review.
+6. **Human approval** — the author cannot approve their own patch; a second Developer or an
+   Admin must decide, and approving a partially validated patch requires an explicit
+   "tests were not executed" acknowledgement.
+7. **Pull request** — only for approved patches when a GitHub App installation and a pushed
+   fix branch exist; otherwise a `blocked` record with a reason is stored. AgentOPS never
+   merges or deploys.
 
 ---
 
 ## Status
 
-All operational phases are implemented, and the Code Intelligence extension (GitHub
-repositories → scans → findings → AI investigation → human-approved patches → pull
-requests) is implemented end to end. Backend: 267 tests passing, 1 skipped (the opt-in
-live OpenAI smoke test), Ruff clean. Frontend: `tsc -b && vite build` passes with
-TypeScript `strict` and `noUnusedLocals`, plus a Vitest suite (20 tests across 5 files).
-`alembic upgrade head` applied cleanly to a fresh database
-(head `a3f8c1d92e47`).
+Verified on 2026-12-18 against the cleaned repository (see
+[docs/FINAL_SUBMISSION_REPORT.md](docs/FINAL_SUBMISSION_REPORT.md) for the full report):
 
-The production-readiness audit (`docs/FINAL_PRODUCTION_READINESS_AUDIT.md`) is closed
-against findings F1–F8: terminal-job dedupe no longer collides, GitHub installation callbacks
-are bound to one-time server-side state and an installation already claimed by another
-organization is refused, invitations and org-aware login make multi-organization
-deployments workable, the rate limiter has a Redis backend, scanner artifacts are stored
-with retention, secret-category findings are redacted before persistence, scan completion
-is audited, and scan history paginates without O(repos) maps.
-
-The sandbox runner client now exists and is contract-tested against a mock runner over
-HTTP; what is still missing is an operator-provisioned runner host (see
-`docs/SANDBOX_SECURITY.md`). Two capabilities remain deliberately not live and say so in
-the UI: the GitHub App needs real credentials (`docs/GITHUB_APP_SETUP.md`), and sandbox
-scan execution needs that runner. Until then demo repositories can replay recorded
-fixtures and sandbox scans are recorded `blocked` — never faked.
-
-Categorized detail: `docs/IMPLEMENTATION_STATUS.md`. Setup guides:
-[GitHub App](docs/GITHUB_APP_SETUP.md) · [Scanners](docs/SCANNER_CONFIGURATION.md) ·
-[Worker](docs/WORKER_SETUP.md) · [Sandbox](docs/SANDBOX_SECURITY.md) ·
-[Database](docs/DATABASE_SETUP.md) · [Deployment](docs/DEPLOYMENT.md) ·
-[Render + Vercel deployment](docs/RENDER_DEPLOYMENT.md) · [Security](docs/SECURITY.md).
-
-| Phase | Scope | State |
-| ----- | ----- | ----- |
-| 0 | Tooling, repository skeleton | Done |
-| 1 | FastAPI app factory, config, logging, health | Done |
-| 2 | 23 SQLAlchemy tables, Alembic migrations, repositories | Done |
-| 3 | JWT auth, Argon2id passwords, RBAC, user admin | Done |
-| 4 | Service registry, dependency graph, incidents, alerts | Done |
-| 5 | Log upload, parsing, redaction, search | Done |
-| 6 | Dashboard metrics API | Done |
-| 7-8 | React frontend, design system, API wiring | Done |
-| 9-10 | LLM abstraction, knowledge base + RAG | Done |
-| 11-12 | Seven agents, LangGraph orchestration with checkpoints | Done |
-| 13-14 | Approvals, simulated remediation, verification, reports, audit | Done |
-| 15-16 | Service map, analytics, hardening, tests | Done |
-| 17-18 | Deployment config, docs, final verification | Done |
-| CI-1 | Code schema, repositories, scan queue, findings engine + dedupe | Done |
-| CI-2 | GitHub App client, install callback, verified webhooks, discovery/sync | Done (live connection needs credentials) |
-| CI-3 | Investigations, patch proposals, validation, approvals, PR records | Done |
-| CI-4 | Code Intelligence frontend (19 routes) + Vitest suite | Done |
-| CI-5 | Setup docs + categorized implementation status | Done |
-| CI-6 | Audit remediation: dedupe fix, install-state nonces, invites/multi-org login, Redis limiter, artifact store, snippet redaction, scan audit events, sandbox runner client | Done (runner host still external) |
+- Backend tests: **303 passed, 1 skipped**; `ruff check app tests` clean.
+- Frontend: `npx tsc --noEmit` clean, **42 tests passed** across 7 Vitest files,
+  `npm run build` succeeded.
+- Live smoke check (local backend + Vite dev proxy): **50/50 checks passed** — health probes,
+  six navigation routes, Admin and Developer login, read workflows and RBAC (403/401).
+- `alembic upgrade head` applies cleanly to a fresh database, including the migration that
+  removes the retired `viewer` role from existing rows. An existing development database
+  (`backend/agentops.db`) may need `.\.venv\Scripts\python.exe -m alembic upgrade head`
+  before first use; this is additive and preserves existing rows.
+- Setup guides: [GitHub App](docs/GITHUB_APP_SETUP.md) ·
+  [Scanners](docs/SCANNER_CONFIGURATION.md) · [Worker](docs/WORKER_SETUP.md) ·
+  [Sandbox](docs/SANDBOX_SECURITY.md) · [Database](docs/DATABASE_SETUP.md) ·
+  [Deployment](docs/DEPLOYMENT.md) · [Security](docs/SECURITY.md).
+- Older reports in `docs/` (release checklist, release report, architecture plan, production
+  readiness audit) are historical snapshots and carry a banner saying so.
 
 ---
 
 ## Stack actually in use
 
-- **Python 3.14.5** (the spec allows a compatible supported version; 3.12 is not
-  installed on this machine). `requires-python = ">=3.11"`.
-- FastAPI + Uvicorn, Pydantic v2 / pydantic-settings, SQLAlchemy 2 (sync), Alembic,
-  PyJWT, pwdlib (Argon2id), httpx, ReportLab, LangGraph + LangChain, Pytest, Ruff.
+- **Python** `>=3.11` (3.14 in the reference environment). FastAPI + Uvicorn, Pydantic v2 /
+  pydantic-settings, SQLAlchemy 2 (sync), Alembic, PyJWT, pwdlib (Argon2id), httpx, Pytest,
+  Ruff.
 - **SQLite** for local development, with portable column types (`Uuid`,
   `JSON().with_variant(JSONB)`), so a PostgreSQL `DATABASE_URL` works unchanged.
-- **Node 26 / npm 11**, React 18, TypeScript 5.5, Vite 5, Tailwind 3.4,
-  TanStack Query 5, React Router 6, Recharts 2, lucide-react, react-hook-form.
-- Frontend tests: **Vitest 2 + Testing Library** (jsdom), run with `npm test`.
+- **React 18**, TypeScript, Vite, Tailwind, TanStack Query, React Router, Recharts,
+  lucide-react, react-hook-form.
+- Frontend tests: **Vitest + Testing Library** (jsdom), run with `npm test`.
 
 ### LLM providers
 
-`LLM_PROVIDER` accepts `mock`, `openai`, `gemini` or `ollama`. The default is `mock`: a
-deterministic, offline provider that returns structured, plausible analysis so the whole
-pipeline — agents, RAG, approvals, reports — runs (and is tested) without a key or
-network. The provider is behind one interface (`app/llm/`), so swapping it never touches
-agent code. Every call is recorded in the `llm_usage` ledger with provider, model, token
-counts, latency and an estimated cost (`LLMUsageRecord`).
+`LLM_PROVIDER` accepts `mock`, `gemini`, `ollama` or `openai`. The default is `mock`: a
+deterministic, offline provider that returns structured, evidence-derived analysis so the
+whole pipeline runs (and is tested) without a key or network. Every call is recorded in the
+`llm_usage` ledger with provider, model, token counts, latency, an estimated cost and an
+accounting status (`priced`, `unpriced`, `zero_usage`, `failed`).
 
-**OpenAI** uses the official SDK and the Responses API (`client.responses.create`,
-stateless with `store=False`, JSON output mode):
-
-| Variable | Default | Purpose |
-| -------- | ------- | ------- |
-| `OPENAI_API_KEY` | *(empty)* | Required when `LLM_PROVIDER=openai`. Production refuses to boot without it. |
-| `OPENAI_MODEL` | `gpt-4.1-mini` | Any Responses-capable model. |
-| `OPENAI_TIMEOUT_SECONDS` | `60` | Per-request timeout. |
-| `OPENAI_BASE_URL` | *(empty)* | Optional gateway/self-hosted override. |
-| `LLM_MAX_OUTPUT_TOKENS` | `1200` | Hard cap on `max_output_tokens` per call. |
-
-Costs assume published OpenAI list prices for `gpt-4.1-mini`, `gpt-4.1`, `gpt-4o-mini`
-and `gpt-4o`; an unknown model records `0.00` rather than guessing.
-
-**Gemini** talks to the public REST API (`generateContent`) over httpx and is the
-recommended zero-cost provider for local development, because `gemini-3.8-flash`
-is free of charge on the Gemini free tier (verified against
-`ai.google.dev/gemini-api/docs/pricing`):
+**Gemini** (`LLM_PROVIDER=gemini`) uses the public REST API (`generateContent`) over httpx:
 
 | Variable | Default | Purpose |
 | -------- | ------- | ------- |
 | `LLM_API_KEY` | *(empty)* | Gemini API key from `aistudio.google.com/apikey`. Required when `LLM_PROVIDER=gemini`; production refuses to boot without it. |
-| `LLM_MODEL` | `gemini-3.8-flash` | Free-tier eligible. Alternatives: `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`. |
+| `LLM_MODEL` | `gemini-3.8-flash` | Free-tier eligible model. |
 | `LLM_TIMEOUT_SECONDS` | `60` | Per-request timeout. |
+| `LLM_MAX_RETRIES` | `2` | Retry budget on transient failures. |
+| `LLM_MAX_OUTPUT_TOKENS` | `1200` | Hard ceiling per completion. |
 
-The key travels in the `x-goog-api-key` header, never in the URL, and is redacted
-if it ever appears in a log or finding. Gemini 3.x thinking parts are excluded
-from the answer so they cannot corrupt structured JSON. The free-tier model is
-deliberately unpriced in the usage ledger (records `0.00`) — add a `_PRICES`
-entry in `app/llm/client.py` only if you move to paid billing. `ollama` talks to
-a local server and needs no key.
+The key travels in the `x-goog-api-key` header, never in the URL, and is redacted from logs
+and findings. Gemini thinking parts are excluded so they cannot corrupt structured JSON.
+`ollama` talks to a local server and needs no key. `openai` uses the Responses API with
+`OPENAI_API_KEY`.
 
-> **Data privacy:** Gemini's free tier may use prompts and outputs to improve
-> Google's products. Point AgentOPS at synthetic/demo incidents only — never
-> real customer incidents, confidential logs, credentials or personal data.
-> The paid tier is not subject to this data use.
+> **Data privacy:** Gemini's free tier may use prompts and outputs to improve Google's
+> products. Point AgentOPS at synthetic/demo repositories only — never real customer code,
+> confidential data, credentials or personal data. The paid tier is not subject to this
+> data use.
 
-Live-verified on 2026-12-12 with synthetic data: one four-agent investigation on
-`gemini-3.8-flash` completed 4/4 steps with 3,486 prompt / 1,055 completion
-tokens, zero retries and no errors (`.audit/GEMINI_LIVE_VERIFICATION_REPORT.md`).
-The edge proxy's `/api/` timeout is 900s because a real run takes ~2.5 minutes;
-the previous 120s cap returned 504 for runs the backend finished.
-
-Failure policy: retries live in `LLMProvider.complete` (SDK retries are disabled so the
-attempt count is never multiplied). Rate limits, timeouts and network errors are retried
-with exponential backoff; when the budget is exhausted the agent degrades to its
-deterministic evidence-derived payload, marks the step `llm_degraded` and the run gains
-an `agent_degraded` timeline event — degradation is never silent. Misconfiguration
-(missing/invalid key, unknown model) raises `LLMConfigurationError`, is never retried,
-and fails the run instead of disguising it as deterministic output. Keys are redacted
-from logs and findings, and the provider status endpoint
-(`GET /api/v1/investigations/catalog`) reports provider/model/capability flags only.
+Failure policy: transient errors (rate limit, timeout, network) are retried with exponential
+backoff, then the investigation degrades to its deterministic evidence-derived payload and
+is labelled as degraded — never silent. Misconfiguration (missing/invalid key) raises
+`LLMConfigurationError` and fails the request rather than disguising it as model output.
+`GET /api/v1/code/capabilities` reports provider/model/capability flags only.
 
 ---
 
@@ -217,137 +182,87 @@ from logs and findings, and the provider status endpoint
 
 ```powershell
 cd backend
-.\\.venv\\Scripts\\python.exe -m pytest          # 267 tests, 1 skipped, in-memory SQLite
+.\.venv\Scripts\python.exe -m pytest              # in-memory SQLite suite (addopts already include -q)
 .\.venv\Scripts\python.exe -m ruff check app tests # lint (line length 110)
 
 cd ..\frontend
-npm test              # 20 Vitest tests (5 files): API, components, scan detail, RBAC, nav
+npm test              # Vitest: API, components, navigation, scan detail, RBAC, cost accounting
+npx tsc --noEmit      # type check
+npm run build         # tsc -b && vite build -> dist/
 ```
 
-The suite drives the real thing over HTTP: it uploads logs, creates an incident, starts a
-run, approves the pending approvals, lets execution and verification complete, then
-checks the generated report — including the PDF render (`%PDF` magic bytes) and CSV
-sections. Nothing is stubbed at the API boundary; only the LLM is deterministic.
-
 `tests/test_api_smoke.py` is the UI contract check: it calls every read endpoint the React
-client uses as each of the three roles and asserts the envelope shape (`items`, `total`,
-`page`, `page_size`, `pages` for pages; `code`, `message`, `details`, `request_id` for
-errors). Rename a route or tighten a role and that file fails before the UI does.
+client uses as an authenticated Developer and as an Admin, and asserts the envelope shape
+(`items`, `total`, `page`, `page_size`, `pages` for pages; `code`, `message`, `details`,
+`request_id` for errors). `tests/test_audit.py` covers the append-only trail and the LLM
+usage ledger; `tests/test_remediation.py` covers the safety rules around high-risk domains
+and human approval.
 
 Ruff is the formatter-agnostic linter here: `ruff format` is intentionally **not** used
 (it would rewrite the whole repository), so do not run it.
-
-### Frontend build
-
-```powershell
-cd frontend
-npm install
-npm run build        # tsc -b && vite build  ->  dist/
-```
-
-The build fails on unused locals or parameters; that is enforced on purpose.
 
 ---
 
 ## API surface (v1)
 
-Everything except `/health` is under `/api/v1`. Auth is a bearer token.
+Everything except `/health` is under `/api/v1`. Auth is a bearer token. Read endpoints
+require an authenticated user; operator mutations require Developer (`engineer`) or Admin;
+admin-only endpoints are noted.
 
 ```
-GET  /health                                liveness
+GET  /health                                root liveness probe
+GET  /api/v1/health                         API liveness probe
 GET  /api/v1/health/ready                   database + LLM readiness, 503 when degraded
 
 POST /api/v1/auth/register|login            token issuance (rate limited); register accepts
                                             an invitation `invite_token`, login accepts an
                                             `organization` slug when an email exists in several
 POST /api/v1/auth/logout                    revokes every issued token
-GET  /api/v1/auth/me                        profile; PATCH to update
+GET|PATCH /api/v1/auth/me                   profile
 POST /api/v1/auth/change-password           re-issues a token
 GET  /api/v1/auth/config                    public: password policy, provider name
 
-GET  /api/v1/users                          filters: q, role, is_active
-GET  /api/v1/users/assignable               users an incident can be assigned to
-PATCH /api/v1/users/{id}/role|active        admin only, last-admin guard
+GET|POST /api/v1/users                      admin: list, create account
+GET  /api/v1/users/assignable               Developer+: users available for assignment
+PATCH /api/v1/users/{id}/role|active        admin only, last-admin guard, no self-role change
 
 POST /api/v1/organizations                  provision an org + its admin account (gated)
 GET|POST /api/v1/organizations/invites      admin: pending invitations, invite a teammate
 DELETE /api/v1/organizations/invites/{id}   admin: revoke a pending invitation
 
-GET  /api/v1/dashboard/summary              KPIs for a window (real DB numbers)
-GET  /api/v1/dashboard/trend                incident/log time series
-GET  /api/v1/dashboard/breakdowns           severity, status, service splits
-GET  /api/v1/dashboard/agents               per-agent run economics
-GET  /api/v1/dashboard/logs                 log ingestion + level mix
+GET  /api/v1/audit                          admin: append-only trail (filters incl. q)
+GET  /api/v1/audit/summary                  admin: volume and top actions
+GET  /api/v1/audit/usage                    admin: model usage ledger
+GET  /api/v1/audit/usage/summary            admin: tokens, cost, failures per agent
 
-GET|POST /api/v1/incidents                  filters: q, status, severity, service, ...
-GET|PATCH /api/v1/incidents/{id}            detail incl. timeline and alerts
-POST /api/v1/incidents/{id}/acknowledge|resolve|close|reopen|investigate
-GET  /api/v1/incidents/{id}/timeline        POST /notes appends a note
-
-GET|POST /api/v1/services                   registry
-GET|PATCH|DELETE /api/v1/services/{id}
-POST /api/v1/services/{id}/health-check     SSRF-guarded, redirects refused
-GET  /api/v1/services/{id}/impact           blast radius (reverse BFS)
-GET|POST /api/v1/services/dependencies      cycle-safe; DELETE /{id}
-GET  /api/v1/services/graph                 nodes, edges, detected cycles, layers
-
-POST /api/v1/logs/upload                    TXT/LOG/JSON/CSV, validated + redacted
-GET  /api/v1/logs/events                    full-text search with level/service/time filters
-GET  /api/v1/logs/sources                   upload history; DELETE /{id}
-GET  /api/v1/logs/stats|services            ingestion and per-service log counts
-
-GET|POST /api/v1/knowledge/documents        knowledge base; DELETE /{id}
-GET  /api/v1/knowledge/documents/{id}/chunks
-POST /api/v1/knowledge/search               hybrid retrieval
-GET  /api/v1/knowledge/stats
-
-GET|POST /api/v1/investigations             start a run; list runs
-GET  /api/v1/investigations/catalog         the seven agents + active provider
-GET  /api/v1/investigations/{id}            steps, evidence, outputs, checkpoint
-POST /api/v1/investigations/{id}/resume|cancel
-
-GET  /api/v1/approvals                      decision history
-GET  /api/v1/approvals/queue                what is waiting on me
-GET  /api/v1/approvals/{id}
-POST /api/v1/approvals/{id}/decide          approve | reject | request_changes
-
-GET  /api/v1/remediation/catalog            the seven allowed action types
-GET  /api/v1/remediation/plans              list; /{id} detail
-POST /api/v1/remediation/plans/{id}/actions/{action_id}/execute   simulated
-POST /api/v1/remediation/plans/{id}/cancel
-GET  /api/v1/remediation/executions
-
-GET|POST /api/v1/reports                    generate (derived from facts, not a new prompt)
-GET  /api/v1/reports/latest?incident_id=    latest for an incident
-GET  /api/v1/reports/{id}
-GET  /api/v1/reports/{id}/download?format=pdf|csv|md
-
-GET  /api/v1/audit                          append-only trail (admin only)
-GET  /api/v1/audit/summary                  top actions, available actions
-GET  /api/v1/audit/usage                    model usage ledger
-GET  /api/v1/audit/usage/summary            tokens, cost, failures per agent
-
-GET|POST /api/v1/alerts                     ingest (deduplicated); PATCH /{id}
-
-GET  /api/v1/code/summary|trend|capabilities|scanners   overview, honesty, catalog
+GET  /api/v1/code/summary|trend|capabilities|audit-modules|scanners
 GET  /api/v1/code/settings                  admin: queue, sandbox, GitHub settings
-GET|POST /api/v1/code/repositories          register (admin), list; /{id} detail, /disconnect
-POST /api/v1/code/repositories/{id}/scans   queue a scan (engineer+)
+GET|POST /api/v1/code/repositories          list; register (admin)
+GET|PATCH /api/v1/code/repositories/{id}    detail; update (admin)
+POST /api/v1/code/repositories/{id}/disconnect  admin
+POST /api/v1/code/repositories/{id}/scans   queue a scan (Developer+)
+POST /api/v1/code/website-test              SSRF-guarded website probe
 GET  /api/v1/code/scans                     history; /{id} detail; POST /{id}/cancel
 GET  /api/v1/code/scans/{id}/artifacts      artifacts recorded for a scan
 GET  /api/v1/code/artifacts/{id}            download a stored artifact
 GET  /api/v1/code/findings                  filters: q, repo, severity, status, kind...
-GET|PATCH /api/v1/code/findings/{id}        triage, assignment; POST bulk; comments
-POST /api/v1/code/findings/{id}/investigate  AI investigation (provider labelled)
+GET|PATCH /api/v1/code/findings/{id}        detail; triage, assignment (Developer+)
+POST /api/v1/code/findings/bulk             bulk update (Developer+)
+GET|POST /api/v1/code/findings/{id}/comments
+POST /api/v1/code/findings/{id}/investigate  AI or deterministic investigation (Developer+)
+GET|POST /api/v1/code/findings/{id}/fix-proposals  fix proposals (Developer+ to create)
+GET|POST /api/v1/code/findings/{id}/patches, /source-verification, /developer-prompt
 GET  /api/v1/code/investigations            org-wide investigation list
-GET  /api/v1/code/patches                   proposals; POST /{id}/validate, /{id}/decide
-POST /api/v1/code/patches/{id}/pull-request  open a PR for an approved patch
+GET  /api/v1/code/patches                   list; /{id} detail
+POST /api/v1/code/patches/{id}/validate|decision|pull-request  (Developer+, human approval)
 GET  /api/v1/code/pull-requests             tracked PRs; /{id}
-GET  /api/v1/code/audit                     code audit trail (admin)
-GET|POST|DELETE /api/v1/code/github/installations[...]   admin: connect, list, revoke
+GET  /api/v1/code/audit                     org audit trail (filters incl. q)
+GET  /api/v1/code/reports/audit             final audit report for the organization
+GET  /api/v1/code/github/status|installations[...]  admin: status, connect, list, revoke
 GET  /api/v1/code/github/installations/{id}/repositories  discover
 POST /api/v1/code/github/installations/{id}/sync          import selected repos
-GET  /api/v1/code/github/callback           install redirect (public, signed state)
+POST /api/v1/code/github/installations/{id}/test          verify credentials
+GET  /api/v1/code/github/callback           install redirect (public, signed one-time state)
 POST /api/v1/code/github/webhook            public; HMAC-verified, delivery-deduplicated
 ```
 
@@ -359,25 +274,23 @@ Errors always use one envelope:
 
 ---
 
-## What each screen does
+## Navigation
 
-| Screen | Purpose |
-| ------ | ------- |
-| Dashboard | KPIs, trend, severity mix, agent economics, active incidents, service health, top error services. Numbers come from the database — nothing is decorative. |
-| Incidents | Filterable queue; create, acknowledge, investigate, resolve, close, reopen. Detail view carries the immutable timeline. |
-| Investigations | The agent catalog and every run. Detail shows the pipeline, per-step JSON output, tool usage and the evidence trail. |
-| Approvals | The human gate. Approve, reject or request changes with a reason; the run resumes only when nothing is pending. |
-| Remediation | The plan, its actions and their simulated executions. Executions are one-shot and idempotent. |
-| Logs | Upload (TXT/LOG/JSON/CSV), see what redaction removed, then search events by level, service and time. |
-| Services / Service map | Registry, health checks, dependency edges, computed layers and blast radius for any node. |
-| Knowledge | Documents, chunk counts and a retrieval probe showing which chunks an agent would have cited. |
-| Reports | Generated artefacts with an inline markdown preview and guarded PDF/CSV/MD downloads. |
-| Audit | Admin-only, append-only trail plus the model-usage ledger. |
-| Code overview | Portfolio health across repositories: severity mix, 14-day trend, capability honesty strip. |
-| Repositories · Scan center | Registration (admin), scan triggering with mode + scanner selection, job history, per-scan executions and blocked reasons. |
-| Findings | Filterable explorer with bulk triage; detail with occurrences, timeline, comments, assignment, investigations and patch proposals. |
-| Fix proposals · Validation · Approvals · PRs | Patch review with diffs, static validation evidence, one decision per approver, explicit untested-approval acknowledgement, PR tracking. |
-| Code activity · Reports · GitHub App · Code settings | Audit trail, portfolio report, admin-only GitHub connection and runtime configuration views. |
+The sidebar has exactly six destinations:
+
+| Destination | Route | Purpose |
+| ----------- | ----- | ------- |
+| Dashboard | `/` | Portfolio KPIs, trend and pending approvals from real data. |
+| Projects | `/code/repositories` | Repositories, their scans and findings. |
+| Analysis | `/code/audit` | Guided audit workflow, scan launcher/history, website audit, audit modules and final audit report. |
+| Findings & Fixes | `/code/findings` | Findings, investigations, fix proposals, approvals and pull requests. |
+| Integrations | `/code/connections` | GitHub App and provider connections. |
+| Settings | `/settings` | Profile, people & roles (admin), audit trail (admin), code settings (admin). |
+
+Admin-only pages (`/users`, `/audit`, `/code/github`, `/code/settings`) are reachable from
+Settings/Integrations and guarded both in the UI and on the server. Retired bookmarks
+(`/code`, `/code/health`, `/code/validation`, `/code/reports`) redirect to the surviving
+destination.
 
 ---
 
@@ -386,77 +299,65 @@ Errors always use one envelope:
 ```
 models -> repositories (all SQL) -> services (all rules) -> endpoints (HTTP only)
                                         |
-                                        +-> agents -> graphs -> tools
+                                        +-> scanners / worker / llm providers
 ```
 
 - **Layering.** Endpoints parse and authorise; services own the rules; repositories own
-  the SQL. Nothing else imports the ORM session.
+  the SQL.
 - **Tenant isolation.** Every query filters on `organization_id`. A mismatch returns
   **404, never 403**, so one tenant cannot probe another's identifiers.
-- **Incident state machine.** `ALLOWED_TRANSITIONS` in
-  `app/services/incident_service.py` is the only place a status change is authorised.
-  Illegal jumps return 409 with the allowed set.
-- **Append-only history.** Every incident mutation writes a timeline entry and an audit
-  record in the same transaction. `AuditEvent` has no update or delete path.
-- **Orchestration.** A LangGraph `StateGraph` runs intake → investigation → root cause →
-  remediation planning → **approval gate** → action → verification → reporting.
-  Checkpoints are written to `agent_runs.checkpoint`, so resuming skips completed nodes
-  instead of re-running them, even after an API restart.
-- **Reports are derived, not re-generated.** The report service assembles the markdown
-  from the persisted run, plan, executions, timeline and evidence — a model is never asked
-  to restate what happened. PDF (ReportLab) and CSV are rendered from that artefact.
-- **Graph algorithms.** BFS for dependencies and blast radius, BFS shortest path for cycle
-  prevention, iterative DFS for cycle detection, Kahn topological order and layering
-  (`app/algorithms/graph.py`). All O(V + E).
+- **Human approval is a server rule.** Approvals are immutable, self-approval is refused,
+  high-risk domains require manual review, and the untested-approval acknowledgement is
+  persisted with the decision.
+- **Append-only audit.** Every meaningful mutation writes an `AuditEvent` in the same
+  transaction. `AuditEvent` has no update or delete path; the API is admin-only.
+- **Worker queue.** Lease/claim with recovery of expired leases, dedupe keys released on
+  terminal states, and `blocked` as an explicit terminal state for unavailable sandboxes.
 - **Frontend state.** One typed `api` object, one TanStack Query per screen, tokens in
   `localStorage`, and a single `request()` choke point that converts the error envelope
   into a typed `ApiError`. The UI hides what a role cannot do; the server still enforces it.
 
 ## Security model
 
-- **Passwords** — Argon2id via pwdlib; policy enforced server-side.
+- **Passwords** — Argon2id via pwdlib; policy enforced server-side; login rate-limited and
+  locked out after repeated failures.
 - **Tokens** — bearer JWT with a `token_version` claim, so logout revokes tokens that are
   still cryptographically valid.
-- **RBAC** — `require_roles()` dependency on the server. The audit trail is admin-only;
-  approving or executing remediation needs engineer or above.
-- **Uploads** — extension, MIME and size validated; parsed in memory; raw files are not
-  kept on disk. Log lines are redacted (emails, tokens, keys, IPs) before storage.
-- **SSRF** — health checks only reach hosts in `HEALTH_CHECK_ALLOWLIST`, refuse
-  redirects, and are marked `is_simulated` when no endpoint is configured.
-- **Prompt injection** — retrieved documents and log lines are passed as delimited data
-  with an explicit instruction hierarchy; agent output is validated against a strict
-  schema before it can influence a plan.
-- **Sensitive operations** — nothing is executed from model text. The planner may only
-  choose from a closed `ACTION_CATALOG` of seven action types, every plan needs a human
-  approval that expires after 24 hours, and every execution is **simulated**.
-- **Hardening** — strict CORS from config, request IDs on every response, security
-  headers plus a locked-down CSP on `/api/*`, rate limiting on auth.
+- **RBAC** — `require_roles()` dependency on the server (`AdminUser`, `OperatorUser`).
+  Admin-only endpoints cover user/role administration, audit trail, repository registration,
+  GitHub App management and code settings.
+- **Untrusted repository content** — never executed on the API host; prompt content is
+  delimited as untrusted data; findings in secret categories are redacted before storage.
+- **SSRF** — website audits and provider probes validate every target and redirect hop,
+  refusing private/loopback/metadata addresses unless explicitly allowlisted.
+- **GitHub App** — installation tokens are minted per request and never persisted; install
+  state is a signed one-time JWT; webhooks verify `X-Hub-Signature-256` over the raw body
+  and deduplicate `X-GitHub-Delivery`.
+- **Hardening** — CORS from config, request IDs on every response, security headers plus a
+  locked-down CSP on `/api/*`, uniform error envelope that never leaks stack traces.
 
 ## Layout
 
 ```
 backend/
   app/
-    algorithms/     graph traversal helpers
-    agents/         the seven agents, tool bindings and the LangGraph
-                    workflow (orchestrator.py holds the StateGraph)
-    api/            deps + v1 endpoints
-    core/           config, errors, logging, security, rate limit, ssrf
+    api/            deps + v1 endpoints (auth, users, organizations, audit, code, health)
+    core/           config, errors, logging, security, rate limit, ssrf, redaction
     db/             base, models, session
-    llm/            provider abstraction (mock | openai | gemini | ollama)
+    llm/            provider abstraction (mock | gemini | ollama | openai)
     middleware/     request-id, access log, security headers
     repositories/   SQL only
     schemas/        Pydantic request/response models
-    seed/           demo organization, roles and accounts
-    services/       business rules (incidents, logs, rag, plans, reports, audit, code)
-    scanners/       scanner registry, normalizers, demo fixtures, ingest + dedupe
+    scanners/       scanner registry, normalizers, demo fixtures, detect, ingest + dedupe
+    seed/           demo organization, roles and two accounts
+    services/       business rules (code findings, repositories, audit, reports, users, ...)
     worker/         scan worker entry point (lease/claim queue)
   migrations/       Alembic
   tests/            pytest suite
 frontend/
   src/
     app/            AuthProvider, AppShell (nav, topbar, guards)
-    components/     design-system kit + charts
+    components/     design-system kit + code components
     lib/            typed api client, types, formatters
     pages/          one file per screen
 ```
@@ -465,25 +366,54 @@ frontend/
 
 | Symptom | Cause and fix |
 | ------- | ------------- |
-| `404` on `/dashboard/*` or other newer routes | An older uvicorn process is still bound to `:8000`, serving a stale build of the app. Stop it (`Get-NetTCPConnection -LocalPort 8000`) and start uvicorn again. |
+| `404` on newer routes | An older uvicorn process is still bound to `:8000`, serving a stale build of the app. Stop it (`Get-NetTCPConnection -LocalPort 8000`) and start uvicorn again. |
 | `ModuleNotFoundError: fastapi` | You are on the system Python. Use `.\.venv\Scripts\python.exe`, or activate `.venv` first. |
 | Frontend shows 401 on load | The token was issued before a logout or a `token_version` bump. Sign in again. |
 | `CORS` error in the browser | You are calling `:8000` from `:5173` directly. Use the dev proxy (`npm run dev`) or add the origin to `CORS_ORIGINS` as a JSON array (`["http://localhost:5173"]`). |
-| Health check says `simulated` | No endpoint on the service, or its host is not in `HEALTH_CHECK_ALLOWLIST`. That is the SSRF guard working. |
-| A run sits in `waiting_approval` | By design. Approve every pending item in Approvals; the run resumes when none remain. |
+| Scan stays `queued` | The scan worker is not running. Start `.\.venv\Scripts\python.exe -m app.worker.scan_worker --interval 2`. |
+| Scan is `blocked` with `sandbox_not_configured` | Working as designed. Real repository scans need a provisioned sandbox runner (`docs/SANDBOX_SECURITY.md`); demo repositories replay labelled fixtures. |
+| Fix proposal is blocked | High-risk domain (auth, payments, database, infrastructure, security) or manual investigation required. Review and fix manually. |
 | `alembic upgrade head` fails on PostgreSQL | `DATABASE_URL` must use `postgresql+psycopg://`. SQLite is the default for a reason. |
 
 ## Known limitations
 
-- Remediation is **simulated by design**. There is no connector that mutates a real
-  system, and adding one is a deliberate out-of-scope change.
-- The retrieval layer is a local hybrid scorer, not a vector database. It is deterministic
-  and inspectable, which is what the demo and tests need.
-- `docker compose up` has been exercised locally with all four containers healthy; the
-  hosted Render + Vercel deployment still needs its own post-deploy smoke test
-  (`docs/RENDER_DEPLOYMENT.md` §9).
-- Code Intelligence runs on **demo fixtures or your sandbox**. Without a provisioned
-  runner, sandbox scans are recorded `blocked` — the queue never fakes a scan.
-- The GitHub App is fully implemented but **not connected**: creating the App and
-  providing credentials is an operator step (`docs/GITHUB_APP_SETUP.md`).
-- Patch validation is static in this build; test execution requires the sandbox runner.
+- **Sandbox execution is blocked until a runner is configured.** Demo repositories replay
+  recorded fixtures and are labelled `is_demo`; real scans are recorded `blocked`, never
+  faked.
+- **The GitHub App needs operator credentials** (`docs/GITHUB_APP_SETUP.md`). Without them
+  the status endpoint reports `configured=false` and pull requests are recorded `blocked`.
+- **Patch validation is static in this build**; executed repository tests require the
+  sandbox runner. Approving a partial validation requires an explicit acknowledgement.
+- **No auto-merge or auto-deploy** exists, by design.
+- **LLM investigations default to the deterministic provider**; Gemini requires an API key
+  and free-tier data-use caveats apply.
+- **Live provider paths and real GitHub integration are not exercised by the offline test
+  suite** — they are contract-tested with mocks and must be smoke-tested after credentials
+  are provisioned.
+
+## Submission instructions
+
+1. **Local run (from a clean checkout)** — follow *Quick start* above:
+   - Backend: `cd backend`, `.\.venv\Scripts\python.exe -m alembic upgrade head` (required
+     if you reuse an existing `backend/agentops.db`), then
+     `.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000`.
+   - Worker (separate terminal, same venv):
+     `.\.venv\Scripts\python.exe -m app.worker.scan_worker --interval 2`.
+   - Frontend (separate terminal): `cd frontend`, `npm run dev -- --host 127.0.0.1 --port 5173`.
+   - Open <http://127.0.0.1:5173> and sign in with the verified demo accounts in
+     *Demo accounts* above (Admin `admin@agentops.dev` / `Admin@12345`, Developer
+     `engineer@agentops.dev` / `Engineer@12345`).
+2. **Seeded data** — the repository's pre-existing `backend/agentops.db` (gitignored) already
+   contains the demo organization, the two accounts above, 2 repositories, 3 scans and 12
+   findings. Running `python -m app.seed` on a fresh database creates the same demo accounts.
+3. **External integrations** — GitHub App, the sandbox runner and Gemini are **not configured**
+   in this environment; the API reports this honestly (`configured=false` /
+   `sandbox_execution=false`, real scans recorded `blocked`). Configure them per
+   [GitHub App](docs/GITHUB_APP_SETUP.md), [Sandbox](docs/SANDBOX_SECURITY.md) and
+   `LLM_PROVIDER=gemini` if required; never fake a successful scan.
+4. **Deployment URLs (checked 2026-12-18)** — frontend <https://agentops-intelligence.vercel.app/>
+   and API <https://agentops-intelligence-api.onrender.com/health> were reachable (200). The
+   Render free tier sleeps when idle, so the first request can take up to ~1 minute. Production
+   may serve an earlier build than the current working tree; redeploy only after approval.
+5. **Checks** — run the commands in *Tests and lint* above. Full verification evidence and
+   remaining blockers are recorded in [docs/FINAL_SUBMISSION_REPORT.md](docs/FINAL_SUBMISSION_REPORT.md).

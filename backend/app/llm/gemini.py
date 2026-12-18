@@ -25,6 +25,24 @@ _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:gen
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 
 
+def _extract_usage(body: dict) -> tuple[int, int, bool]:
+    """Return ``(prompt, completion, reported)`` from Gemini metadata.
+
+    Usage is only considered reported when ``usageMetadata`` actually carries a
+    token count key. An absent or empty block must stay unknown, not zero.
+    """
+    usage = body.get("usageMetadata")
+    if not isinstance(usage, dict):
+        return 0, 0, False
+    if "promptTokenCount" not in usage and "candidatesTokenCount" not in usage:
+        return 0, 0, False
+    return (
+        int(usage.get("promptTokenCount") or 0),
+        int(usage.get("candidatesTokenCount") or 0),
+        True,
+    )
+
+
 class GeminiProvider(LLMProvider):
     name = "gemini"
 
@@ -92,10 +110,18 @@ class GeminiProvider(LLMProvider):
         if not isinstance(body, dict):
             raise LLMError("Gemini returned an unexpected response shape.")
 
+        # Parse usage before validating candidates: a failed or empty response
+        # can still have consumed provider tokens that must be preserved.
+        prompt_tokens, completion_tokens, usage_reported = _extract_usage(body)
         candidates = body.get("candidates") or []
         if not candidates:
             reason = (body.get("promptFeedback") or {}).get("blockReason", "unknown")
-            raise LLMError(f"Gemini returned no candidates (reason: {reason}).")
+            raise LLMError(
+                f"Gemini returned no candidates (reason: {reason}).",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                usage_reported=usage_reported,
+            )
         candidate = candidates[0]
         finish_reason = candidate.get("finishReason")
         # Gemini 3.x models return thinking summaries as parts flagged
@@ -107,15 +133,18 @@ class GeminiProvider(LLMProvider):
         ).strip()
         if not text:
             raise LLMError(
-                f"Gemini returned an empty completion (finish reason: {finish_reason or 'unknown'})."
+                f"Gemini returned an empty completion (finish reason: {finish_reason or 'unknown'}).",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                usage_reported=usage_reported,
             )
 
-        usage = body.get("usageMetadata") or {}
         return LLMResponse(
             text=text,
             provider=self.name,
             model=self.model,
-            prompt_tokens=int(usage.get("promptTokenCount") or 0),
-            completion_tokens=int(usage.get("candidatesTokenCount") or 0),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             raw={"finish_reason": finish_reason},
+            usage_reported=usage_reported,
         )

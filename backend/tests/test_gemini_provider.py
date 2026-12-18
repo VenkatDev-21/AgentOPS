@@ -15,12 +15,21 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app.agents.base import Agent
 from app.core.config import Settings, settings
 from app.core.redaction import redact
 from app.db.models.audit import LLMUsageRecord
 from app.llm.base import LLMConfigurationError, LLMError, Message, parse_json_object
-from app.llm.client import LLMClient
+from app.llm.client import (
+    PRICING_STATUS_PRICED,
+    PRICING_STATUS_UNPRICED,
+    PRICING_STATUS_USAGE_UNKNOWN,
+    PRICING_STATUS_ZERO_USAGE,
+    LLMClient,
+    build_user_prompt,
+    estimate_cost,
+    persisted_usage_status,
+    usage_pricing_status,
+)
 from app.llm.factory import get_provider, provider_status, reset_provider_cache
 from app.llm.gemini import GeminiProvider
 from app.llm.mock import MockProvider
@@ -28,6 +37,30 @@ from tests.conftest import auth_header, login
 
 _MODEL = "gemini-3.8-flash"
 _KEY = "AIza" + "A" * 35  # shape of a Google API key (39 characters)
+
+
+class Agent:
+    """Minimal deterministic-fallback wrapper mirroring the retired agent base.
+
+    Runtime ``LLMError`` degrades to the supplied mock payload; configuration
+    errors always propagate.
+    """
+
+    name = "test-agent"
+
+    def ask(self, ctx, *, instruction, sections, mock_payload):
+        try:
+            payload = ctx.llm.structured(
+                task=self.name,
+                user=build_user_prompt(instruction=instruction, sections=sections),
+                mock_payload=mock_payload,
+                agent=self.name,
+            )
+        except LLMConfigurationError:
+            raise
+        except LLMError:
+            return dict(mock_payload), True
+        return {**mock_payload, **payload}, False
 
 
 # ------------------------------------------------------------------- stubs
@@ -149,14 +182,13 @@ def test_catalog_endpoint_reports_gemini_selected_but_unconfigured(
     reset_provider_cache()
 
     token = login(client, **demo_accounts["engineer"])["access_token"]
-    response = client.get("/api/v1/investigations/catalog", headers=auth_header(token))
+    response = client.get("/api/v1/code/capabilities", headers=auth_header(token))
 
     assert response.status_code == 200, response.text
-    provider = response.json()["provider"]
-    assert provider["provider"] == "gemini"
-    assert provider["configured"] is False
-    assert provider["live"] is True
-    assert "AIza" not in json.dumps(provider)
+    capabilities = response.json()
+    assert capabilities["ai_provider"] == "gemini"
+    assert capabilities["ai_investigation"] is False
+    assert "AIza" not in response.text
 
 
 # --------------------------------------------------------------- success path
@@ -331,7 +363,7 @@ def test_gemini_malformed_model_output_is_rejected_by_the_parser(monkeypatch):
 
 # ------------------------------------------------------- structured call + db
 
-def test_structured_call_records_usage_and_free_tier_cost(db, monkeypatch):
+def test_structured_call_records_usage_and_priced_cost(db, monkeypatch):
     _install(
         monkeypatch,
         _response(
@@ -349,9 +381,188 @@ def test_structured_call_records_usage_and_free_tier_cost(db, monkeypatch):
     assert record.operation == "unit-test"
     assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (400, 60, 460)
     assert record.success is True
-    # The free-tier default model is deliberately unpriced: recording a paid
-    # list price would claim spend that is not happening.
+    # The configured model has authoritative paid-tier list pricing; the
+    # ledger estimates list-price spend rather than reporting it as unpriced.
+    assert record.estimated_cost_usd == estimate_cost(_MODEL, 400, 60)
+    assert record.estimated_cost_usd > 0
+    assert record.usage_status == PRICING_STATUS_PRICED
+    assert usage_pricing_status(record.model, record.prompt_tokens, record.completion_tokens) == (
+        PRICING_STATUS_PRICED
+    )
+
+
+def test_gemini_explicit_zero_usage_metadata_records_zero_usage(db, monkeypatch):
+    _install(
+        monkeypatch,
+        _response(_body(text='{"summary": "no usage reported"}', prompt=0, completion=0)),
+    )
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=_provider())
+
+    parsed = client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    assert parsed["summary"] == "no usage reported"
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is True
+    assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (0, 0, 0)
     assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_ZERO_USAGE
+    assert persisted_usage_status(
+        record.model, record.prompt_tokens, record.completion_tokens, record.usage_status
+    ) == PRICING_STATUS_ZERO_USAGE
+
+
+def test_gemini_absent_usage_metadata_records_usage_unknown_not_zero(db, monkeypatch):
+    payload = {
+        "candidates": [
+            {"content": {"parts": [{"text": '{"summary": "no metadata"}'}]}, "finishReason": "STOP"}
+        ]
+    }
+    _install(monkeypatch, _response(payload))
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=_provider())
+
+    parsed = client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    assert parsed["summary"] == "no metadata"
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is True
+    assert record.total_tokens == 0
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_USAGE_UNKNOWN
+    assert persisted_usage_status(
+        record.model, record.prompt_tokens, record.completion_tokens, record.usage_status
+    ) == PRICING_STATUS_USAGE_UNKNOWN
+
+
+def test_gemini_malformed_json_failure_retains_reported_usage(db, monkeypatch):
+    _install(
+        monkeypatch,
+        _response(_body(text="this is not json at all", prompt=400, completion=60)),
+    )
+    client = LLMClient(
+        db, organization_id=None, agent_name="root_cause", provider=_provider(max_retries=0)
+    )
+
+    with pytest.raises(LLMError, match="JSON"):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (400, 60, 460)
+    assert record.estimated_cost_usd == estimate_cost(_MODEL, 400, 60)
+    assert record.estimated_cost_usd > 0
+    assert _KEY not in (record.error_message or "")
+    assert record.usage_status == PRICING_STATUS_PRICED
+    assert usage_pricing_status(record.model, record.prompt_tokens, record.completion_tokens) == (
+        PRICING_STATUS_PRICED
+    )
+
+
+def test_gemini_timeout_records_usage_unknown_not_zero(db, monkeypatch):
+    _install(monkeypatch, httpx.ReadTimeout("slow"))
+    client = LLMClient(
+        db, organization_id=None, agent_name="intake", provider=_provider(max_retries=0)
+    )
+
+    with pytest.raises(LLMError, match="timed out"):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert record.total_tokens == 0
+    # Numeric cost stays 0.0 for backward compatibility, but the persisted
+    # status proves it is unknown usage rather than a confirmed zero.
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_USAGE_UNKNOWN
+    assert "timed out" in (record.error_message or "")
+    assert _KEY not in (record.error_message or "")
+    assert persisted_usage_status(
+        record.model, record.prompt_tokens, record.completion_tokens, record.usage_status
+    ) == PRICING_STATUS_USAGE_UNKNOWN
+
+
+def test_gemini_network_failure_records_usage_unknown_not_zero(db, monkeypatch):
+    _install(monkeypatch, httpx.ConnectError("connection refused"))
+    client = LLMClient(
+        db, organization_id=None, agent_name="intake", provider=_provider(max_retries=0)
+    )
+
+    with pytest.raises(LLMError, match="Could not reach"):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert record.total_tokens == 0
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_USAGE_UNKNOWN
+
+
+def test_gemini_failed_response_with_usage_metadata_preserves_usage(db, monkeypatch):
+    _install(
+        monkeypatch,
+        _response(
+            {
+                "promptFeedback": {"blockReason": "SAFETY"},
+                "usageMetadata": {"promptTokenCount": 250, "candidatesTokenCount": 0},
+            }
+        ),
+    )
+    client = LLMClient(
+        db, organization_id=None, agent_name="intake", provider=_provider(max_retries=0)
+    )
+
+    with pytest.raises(LLMError, match="SAFETY"):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (250, 0, 250)
+    assert record.estimated_cost_usd == estimate_cost(_MODEL, 250, 0)
+    assert record.estimated_cost_usd > 0
+    assert record.usage_status == PRICING_STATUS_PRICED
+
+
+def test_gemini_retry_accumulates_failed_response_usage(db, monkeypatch):
+    monkeypatch.setattr("app.llm.base.time.sleep", lambda *_: None)
+    blocked = {
+        "promptFeedback": {"blockReason": "SAFETY"},
+        "usageMetadata": {"promptTokenCount": 250, "candidatesTokenCount": 0},
+    }
+    _install(monkeypatch, _response(blocked), _response(blocked))
+    client = LLMClient(
+        db, organization_id=None, agent_name="intake", provider=_provider(max_retries=1)
+    )
+
+    with pytest.raises(LLMError):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert record.total_tokens == 500
+    assert record.usage_status == PRICING_STATUS_PRICED
+
+
+def test_gemini_unknown_model_pricing_with_known_usage_is_unpriced(db, monkeypatch):
+    unpriced_model = "gemini-3.8-flash-unlisted-snapshot"
+    _install(
+        monkeypatch,
+        _response(_body(text='{"summary": "priced?"}', prompt=400, completion=60)),
+    )
+    client = LLMClient(
+        db,
+        organization_id=None,
+        agent_name="intake",
+        provider=_provider(model=unpriced_model),
+    )
+
+    parsed = client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    assert parsed["summary"] == "priced?"
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.model == unpriced_model
+    assert record.success is True
+    assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (400, 60, 460)
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_UNPRICED
 
 
 def test_failed_call_is_recorded_without_leaking_the_key(db, monkeypatch):

@@ -7,7 +7,7 @@ import uuid
 from fastapi import Request
 from sqlalchemy.orm import Session
 
-from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
+from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError, UnprocessableError
 from app.core.security import hash_password
 from app.db.models.enums import RoleName
 from app.db.models.identity import User
@@ -15,7 +15,7 @@ from app.repositories.users import UserRepository
 from app.schemas.auth import CreateUserRequest, UpdateProfileRequest, UserSummary
 from app.schemas.common import Page
 from app.services.audit_service import record_audit
-from app.services.organization_service import ensure_roles
+from app.services.organization_service import ROLE_DESCRIPTIONS, ensure_roles
 
 
 class UserService:
@@ -104,6 +104,10 @@ class UserService:
         target = self._get_teammate(actor, user_id)
         if target.id == actor.id:
             raise ConflictError("You cannot change your own role.")
+        if role_name not in ROLE_DESCRIPTIONS:
+            raise UnprocessableError(
+                "Role must be one of: " + ", ".join(sorted(ROLE_DESCRIPTIONS)) + "."
+            )
 
         role = self.users.get_role(role_name)
         if role is None:

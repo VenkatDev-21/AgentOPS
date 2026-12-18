@@ -1,5 +1,11 @@
 # Implementation status report
 
+> **HISTORICAL SNAPSHOT (2026-12-15).** Written before the cleanup that removed the legacy
+> operational incident product, the `viewer` role, payment-reliability checks, GuardKnight
+> demo content and standalone reporting. Counts, route lists and feature claims below refer
+> to that snapshot; the legacy operational product is no longer part of the application.
+> See `README.md` for the current product surface.
+
 **Date:** 2026-12-15 (refreshed) · **Scope:** full AgentOps platform (operational product + Code
 Intelligence extension + production-readiness remediation) · **Method:** every claim
 below was verified by running the named command on this machine. Nothing is reported as

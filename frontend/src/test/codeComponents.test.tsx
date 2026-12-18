@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { CapabilityStrip, DiffViewer, SeverityBars } from '@/components/code';
+import { AnalysisModeBadge, CapabilityStrip, DiffViewer, SeverityBars } from '@/components/code';
 import type { CodeCapabilities } from '@/lib/codeTypes';
 
 const DEGRADED: CodeCapabilities = {
@@ -42,6 +42,28 @@ describe('CapabilityStrip', () => {
   it('renders nothing without data rather than guessing', () => {
     const { container } = render(<CapabilityStrip />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('AnalysisModeBadge', () => {
+  it('labels a live Gemini run as live Gemini analysis', () => {
+    render(
+      <AnalysisModeBadge
+        analysisMode="live_ai"
+        provider="gemini"
+        model="gemini-2.0-flash"
+        aiGenerated
+      />,
+    );
+    expect(screen.getByText('Live Gemini analysis')).toBeInTheDocument();
+  });
+
+  it('labels a deterministic run as deterministic with no LLM call', () => {
+    render(
+      <AnalysisModeBadge analysisMode="deterministic" provider="mock" aiGenerated={false} />,
+    );
+    expect(screen.getByText('Deterministic analysis')).toBeInTheDocument();
+    expect(screen.getByText(/mock provider — no LLM call/)).toBeInTheDocument();
   });
 });
 

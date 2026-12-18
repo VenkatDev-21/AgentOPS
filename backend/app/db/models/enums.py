@@ -11,9 +11,11 @@ from enum import StrEnum
 
 
 class RoleName(StrEnum):
+    """The two product roles. Administrators manage the organization;
+    engineers (labelled "Developer" in the UI) run analyses and propose fixes."""
+
     ADMIN = "admin"
     ENGINEER = "engineer"
-    VIEWER = "viewer"
 
 
 class Severity(StrEnum):
@@ -218,10 +220,13 @@ class ScanExecutionMode(StrEnum):
 
     ``sandbox`` requires the isolated runner. ``demo_fixture`` replays a
     recorded scanner payload and is always labelled as synthetic in the API.
+    ``website_health`` runs bounded, SSRF-protected HTTP probes against an
+    explicitly authorized website URL.
     """
 
     SANDBOX = "sandbox"
     DEMO_FIXTURE = "demo_fixture"
+    WEBSITE_HEALTH = "website_health"
 
 
 class ScanJobStatus(StrEnum):

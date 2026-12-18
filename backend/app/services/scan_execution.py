@@ -17,7 +17,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from sqlalchemy.orm import Session
@@ -35,6 +35,9 @@ from app.scanners.normalizers import (
     normalizer_for,
 )
 from app.scanners.registry import ScannerSpec, registry
+
+if TYPE_CHECKING:
+    from app.services.website_audit import WebsiteAuditExecutor
 
 
 class SandboxUnavailable(RuntimeError):
@@ -60,6 +63,7 @@ class ScanRunResult:
     findings_created: int = 0
     findings_updated: int = 0
     notice: str = ""
+    details: dict = field(default_factory=dict)
 
 
 class DemoFixtureExecutor:
@@ -359,9 +363,17 @@ class SandboxExecutor:
         return None
 
 
-def executor_for(mode: str) -> DemoFixtureExecutor | SandboxExecutor:
+def executor_for(
+    mode: str,
+) -> DemoFixtureExecutor | SandboxExecutor | WebsiteAuditExecutor:
     if mode == ScanExecutionMode.DEMO_FIXTURE:
         return DemoFixtureExecutor()
+    if mode == ScanExecutionMode.WEBSITE_HEALTH:
+        # Imported lazily: the website audit module imports this module for its
+        # result types, so a module-level import would be circular.
+        from app.services.website_audit import WebsiteAuditExecutor
+
+        return WebsiteAuditExecutor()
     return SandboxExecutor(settings.sandbox_runner_url, settings.sandbox_runner_token)
 
 
@@ -381,7 +393,11 @@ def job_dedupe_key(
     commit_sha: str | None,
     mode: str,
     scanners: list[str],
+    modules: list[str] | None = None,
 ) -> str:
     tail = commit_sha or "head"
     scanner_part = ",".join(sorted(scanners)) or "default"
-    return f"{repository_id}:{branch}:{tail}:{mode}:{scanner_part}"[:200]
+    key = f"{repository_id}:{branch}:{tail}:{mode}:{scanner_part}"
+    if modules:
+        key += ":m=" + ",".join(sorted(modules))
+    return key[:200]

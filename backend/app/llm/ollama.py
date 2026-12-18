@@ -37,13 +37,22 @@ class OllamaProvider(LLMProvider):
             raise LLMError(f"Ollama rejected the request ({response.status_code}): {response.text[:300]}")
 
         body = response.json()
+        prompt_tokens = int(body.get("prompt_eval_count") or 0)
+        completion_tokens = int(body.get("eval_count") or 0)
+        usage_reported = "prompt_eval_count" in body or "eval_count" in body
         text = (body.get("message") or {}).get("content", "").strip()
         if not text:
-            raise LLMError("Ollama returned an empty completion.")
+            raise LLMError(
+                "Ollama returned an empty completion.",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                usage_reported=usage_reported,
+            )
         return LLMResponse(
             text=text,
             provider=self.name,
             model=body.get("model", self.model),
-            prompt_tokens=int(body.get("prompt_eval_count") or 0),
-            completion_tokens=int(body.get("eval_count") or 0),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            usage_reported=usage_reported,
         )

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,18 +6,20 @@ import { AppShell } from '@/app/AppShell';
 
 const mocks = vi.hoisted(() => ({
   can: vi.fn<(role: string) => boolean>(),
-  queue: vi.fn(),
+  summary: vi.fn(),
 }));
 
 vi.mock('@/app/AuthProvider', () => ({
   useAuth: () => ({
     can: mocks.can,
     signOut: vi.fn(),
-    user: { id: 'user-1', full_name: 'Test Person', roles: ['viewer'] },
+    user: { id: 'user-1', full_name: 'Test Person', roles: ['engineer'] },
   }),
 }));
 
-vi.mock('@/lib/api', () => ({ api: { approvals: { queue: mocks.queue } } }));
+vi.mock('@/lib/api', () => ({
+  api: { code: { summary: mocks.summary } },
+}));
 
 function renderShell() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -35,48 +37,55 @@ function renderShell() {
 }
 
 /*
- * The sidebar is the contract: five modules, one place each. This test fails
- * loudly if a future change re-introduces a second "Investigations" or drops
- * a module, which is exactly how the navigation drifted the first time.
+ * The sidebar is the contract: six destinations, one per product job. This test
+ * fails loudly if a future change re-introduces an "Advanced" drawer, a second
+ * dashboard or a standalone reporting module.
  */
 describe('primary navigation', () => {
   beforeEach(() => {
-    mocks.queue.mockResolvedValue({ pending: 0 });
+    mocks.can.mockImplementation((role: string) => role === 'engineer' || role === 'admin');
+    mocks.summary.mockResolvedValue({ patches_pending_approval: 0 });
   });
 
-  it('shows exactly the five modules, with Advanced collapsed', () => {
-    mocks.can.mockImplementation(() => false);
+  it('shows exactly the six product destinations', () => {
     renderShell();
 
-    for (const label of [
-      /security overview/i,
-      /^incidents$/i,
-      /ai investigation/i,
-      /remediation & approval/i,
-      /reports & audit/i,
-    ]) {
-      expect(screen.getByRole('link', { name: label })).toBeInTheDocument();
-    }
+    const nav = screen.getByRole('navigation');
+    const expected: [RegExp, string][] = [
+      [/^dashboard$/i, '/'],
+      [/^projects$/i, '/code/repositories'],
+      [/^analysis$/i, '/code/audit'],
+      [/^findings & fixes$/i, '/code/findings'],
+      [/^integrations$/i, '/code/connections'],
+      [/^settings$/i, '/settings'],
+    ];
 
-    // Advanced is a disclosure, so its links stay out of the tab order until asked for.
-    expect(screen.queryByRole('link', { name: /code overview/i })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /advanced/i }));
-    expect(screen.getByRole('link', { name: /code overview/i })).toBeInTheDocument();
+    const links = within(nav).getAllByRole('link');
+    expect(links).toHaveLength(expected.length);
+    expected.forEach(([label, href], index) => {
+      const link = within(nav).getByRole('link', { name: label });
+      expect(link).toHaveAttribute('href', href);
+      expect(links[index]).toBe(link);
+    });
   });
 
-  it('reserves administration and the audit trail for administrators', () => {
-    mocks.can.mockImplementation((role: string) => role === 'admin');
+  it('does not render an Advanced section, legacy demo page or standalone Reports link', () => {
     renderShell();
 
-    expect(screen.getByRole('link', { name: /people & roles/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /audit trail/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /advanced/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /demo/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /^reports/i })).not.toBeInTheDocument();
   });
 
-  it('hides administration from a viewer', () => {
-    mocks.can.mockImplementation(() => false);
+  it('shows the pending approval count and links the bell to the approval queue', async () => {
+    mocks.summary.mockResolvedValue({ patches_pending_approval: 3 });
     renderShell();
 
-    expect(screen.queryByRole('link', { name: /people & roles/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /audit trail/i })).not.toBeInTheDocument();
+    const nav = screen.getByRole('navigation');
+    expect(await within(nav).findByText('3')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /3 approvals waiting/i })).toHaveAttribute(
+      'href',
+      '/code/approvals',
+    );
   });
 });

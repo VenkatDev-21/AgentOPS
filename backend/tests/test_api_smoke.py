@@ -24,31 +24,22 @@ PAGE_KEYS = {"items", "total", "page", "page_size", "pages"}
 UI_READ_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("/api/v1/auth/me", "object"),
     ("/api/v1/auth/config", "object"),
-    ("/api/v1/dashboard/summary?window_days=7", "object"),
-    ("/api/v1/dashboard/trend?days=14", "object"),
-    ("/api/v1/dashboard/breakdowns?days=30", "object"),
-    ("/api/v1/dashboard/agents?days=30", "object"),
-    ("/api/v1/dashboard/logs?hours=24", "object"),
-    ("/api/v1/incidents?page=1&page_size=20", "page"),
-    ("/api/v1/services?page=1&page_size=100", "page"),
-    ("/api/v1/services/graph", "object"),
-    ("/api/v1/services/dependencies", "list"),
-    ("/api/v1/logs/sources?page=1&page_size=20", "page"),
-    ("/api/v1/logs/events?page=1&page_size=20", "page"),
-    ("/api/v1/logs/stats", "object"),
-    ("/api/v1/logs/services", "list"),
-    ("/api/v1/knowledge/stats", "object"),
-    ("/api/v1/knowledge/documents?page=1&page_size=20", "page"),
-    ("/api/v1/investigations/catalog", "object"),
-    ("/api/v1/investigations?page=1&page_size=20", "page"),
-    ("/api/v1/approvals/queue", "object"),
-    ("/api/v1/approvals?page=1&page_size=20", "page"),
-    ("/api/v1/remediation/plans?page=1&page_size=20", "page"),
-    ("/api/v1/remediation/executions?page=1&page_size=20", "page"),
-    ("/api/v1/reports?page=1&page_size=20", "page"),
+    ("/api/v1/code/summary", "object"),
+    ("/api/v1/code/trend?days=14", "object"),
+    ("/api/v1/code/capabilities", "object"),
+    ("/api/v1/code/audit-modules", "list"),
+    ("/api/v1/code/scanners", "list"),
+    ("/api/v1/code/repositories?page=1&page_size=20", "page"),
+    ("/api/v1/code/scans?page=1&page_size=20", "page"),
+    ("/api/v1/code/findings?page=1&page_size=20", "page"),
+    ("/api/v1/code/investigations?page=1&page_size=20", "page"),
+    ("/api/v1/code/patches?page=1&page_size=20", "page"),
+    ("/api/v1/code/pull-requests?page=1&page_size=20", "page"),
+    ("/api/v1/code/audit?page=1&page_size=20", "page"),
+    ("/api/v1/code/reports/audit", "object"),
 )
 
-# Readable by engineer and admin only.
+# Readable by developers (engineers) and administrators.
 OPERATOR_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("/api/v1/users/assignable", "list"),
 )
@@ -58,8 +49,11 @@ ADMIN_ONLY_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("/api/v1/audit/summary", "object"),
     ("/api/v1/audit/usage?page=1&page_size=20", "page"),
     ("/api/v1/audit/usage/summary", "object"),
-    # The directory backs the admin-only Users screen; viewers must not enumerate it.
+    # The directory backs the admin-only Users screen; developers must not enumerate it.
     ("/api/v1/users?page=1&page_size=20", "page"),
+    ("/api/v1/code/settings", "object"),
+    ("/api/v1/code/github/status", "object"),
+    ("/api/v1/code/github/installations", "list"),
 )
 
 
@@ -88,12 +82,11 @@ def test_every_read_endpoint_used_by_the_ui(
         _assert_envelope(response, kind, f"{role} {path}")
 
 
-def test_assignment_directory_is_operator_only(
+def test_assignment_directory_requires_authentication(
     client: TestClient, demo_accounts: dict[str, dict[str, str]]
 ) -> None:
-    viewer = login(client, **demo_accounts["viewer"])["access_token"]
     for path, _ in OPERATOR_ENDPOINTS:
-        assert client.get(path, headers=auth_header(viewer)).status_code == 403, path
+        assert client.get(path).status_code == 401, path
 
     for role in ("engineer", "admin"):
         token = login(client, **demo_accounts[role])["access_token"]
@@ -101,29 +94,29 @@ def test_assignment_directory_is_operator_only(
             _assert_envelope(client.get(path, headers=auth_header(token)), kind, f"{role} {path}")
 
 
-def test_audit_endpoints_are_admin_only(
+def test_admin_endpoints_are_admin_only(
     client: TestClient, demo_accounts: dict[str, dict[str, str]]
 ) -> None:
     admin = login(client, **demo_accounts["admin"])["access_token"]
     for path, kind in ADMIN_ONLY_ENDPOINTS:
         _assert_envelope(client.get(path, headers=auth_header(admin)), kind, f"admin {path}")
 
-    for role in ("engineer", "viewer"):
-        token = login(client, **demo_accounts[role])["access_token"]
-        for path, _ in ADMIN_ONLY_ENDPOINTS:
-            response = client.get(path, headers=auth_header(token))
-            assert response.status_code == 403, f"{role} must be refused {path}"
+    engineer = login(client, **demo_accounts["engineer"])["access_token"]
+    for path, _ in ADMIN_ONLY_ENDPOINTS:
+        response = client.get(path, headers=auth_header(engineer))
+        assert response.status_code == 403, f"engineer must be refused {path}"
 
 
 def test_unauthenticated_reads_are_rejected(client: TestClient) -> None:
     # ``/auth/config`` is deliberately public; everything else needs a token.
     for path in (
         "/api/v1/auth/me",
-        "/api/v1/dashboard/summary",
-        "/api/v1/incidents",
-        "/api/v1/services",
-        "/api/v1/reports",
+        "/api/v1/code/summary",
+        "/api/v1/code/repositories",
+        "/api/v1/code/findings",
+        "/api/v1/code/patches",
         "/api/v1/audit",
+        "/api/v1/users",
     ):
         assert client.get(path).status_code == 401, path
 
@@ -132,14 +125,12 @@ def test_error_envelope_matches_what_the_client_parses(
     client: TestClient, demo_accounts: dict[str, dict[str, str]]
 ) -> None:
     """The frontend reads ``error.code``, ``message``, ``details`` and ``request_id``."""
-    response = client.get("/api/v1/incidents/00000000-0000-0000-0000-000000000000")
+    missing = "/api/v1/code/findings/00000000-0000-0000-0000-000000000000"
+    response = client.get(missing)
     assert response.status_code == 401  # anonymous callers never learn whether it exists
 
     token = login(client, **demo_accounts["engineer"])["access_token"]
-    response = client.get(
-        "/api/v1/incidents/00000000-0000-0000-0000-000000000000",
-        headers=auth_header(token),
-    )
+    response = client.get(missing, headers=auth_header(token))
     assert response.status_code == 404
     error = response.json()["error"]
     assert set(error) >= {"code", "message", "details", "request_id"}

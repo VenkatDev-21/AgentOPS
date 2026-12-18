@@ -6,7 +6,7 @@ import { api } from '@/lib/api';
 import type { FindingSummary } from '@/lib/codeTypes';
 import { humanize, relativeTime } from '@/lib/format';
 import { useAuth } from '@/app/AuthProvider';
-import { DemoBadge, KindTag, Location, RepoLink } from '@/components/code';
+import { DemoBadge, KindTag, LAYER_OPTIONS, LayerTags, Location, RepoLink } from '@/components/code';
 import {
   Button,
   Card,
@@ -26,6 +26,18 @@ const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 const STATUSES = ['open', 'triaged', 'in_progress', 'fixed', 'false_positive', 'wont_fix', 'duplicate'];
 const KINDS = ['scanner', 'ai_hypothesis', 'manual'];
 const BULK_TARGETS = ['triaged', 'in_progress', 'fixed', 'false_positive', 'wont_fix'];
+const BASE_CATEGORIES = [
+  'availability',
+  'dependencies',
+  'links',
+  'lint',
+  'quality',
+  'security',
+  'security_headers',
+  'tests',
+  'tls',
+  'types',
+];
 
 /**
  * Findings explorer (`/code/findings`).
@@ -43,6 +55,8 @@ export function CodeFindingsPage() {
   const [severity, setSeverity] = useState('');
   const [status, setStatus] = useState('');
   const [scanner, setScanner] = useState('');
+  const [layer, setLayer] = useState('');
+  const [category, setCategory] = useState('');
   const [kind, setKind] = useState(params.get('kind') ?? '');
   const [openOnly, setOpenOnly] = useState(true);
   const [sort, setSort] = useState<'newest' | 'oldest' | 'severity'>('severity');
@@ -64,7 +78,20 @@ export function CodeFindingsPage() {
   });
 
   const findings = useQuery({
-    queryKey: ['code-findings', q, repositoryId, severity, status, scanner, kind, openOnly, sort, page],
+    queryKey: [
+      'code-findings',
+      q,
+      repositoryId,
+      severity,
+      status,
+      scanner,
+      layer,
+      category,
+      kind,
+      openOnly,
+      sort,
+      page,
+    ],
     queryFn: () =>
       api.code.findings.list({
         q: q.trim() || undefined,
@@ -72,6 +99,8 @@ export function CodeFindingsPage() {
         severity: severity || undefined,
         status: status || undefined,
         scanner: scanner || undefined,
+        layer: layer || undefined,
+        category: category || undefined,
         kind: kind || undefined,
         open_only: openOnly,
         sort,
@@ -98,6 +127,13 @@ export function CodeFindingsPage() {
     () => Array.from(new Set(items.map((item) => item.scanner))).sort(),
     [items],
   );
+  const categories = useMemo(
+    () =>
+      Array.from(
+        new Set([...BASE_CATEGORIES, ...items.map((item) => item.category).filter(Boolean)]),
+      ).sort(),
+    [items],
+  );
   const allSelected = items.length > 0 && items.every((item) => selected.has(item.id));
 
   const toggle = (id: string) =>
@@ -114,6 +150,8 @@ export function CodeFindingsPage() {
     setSeverity('');
     setStatus('');
     setScanner('');
+    setLayer('');
+    setCategory('');
     setKind('');
     setOpenOnly(true);
     setSort('severity');
@@ -121,7 +159,9 @@ export function CodeFindingsPage() {
     setSelected(new Set());
   };
 
-  const filterActive = Boolean(q || repositoryId || severity || status || scanner || kind) || !openOnly;
+  const filterActive =
+    Boolean(q || repositoryId || severity || status || scanner || layer || category || kind) ||
+    !openOnly;
 
   return (
     <div className="animate-fade-up">
@@ -199,9 +239,41 @@ export function CodeFindingsPage() {
               </option>
             ))}
           </Select>
+          <Select
+            className="lg:col-span-2"
+            value={layer}
+            aria-label="Affected layer"
+            onChange={(event) => {
+              setLayer(event.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All layers</option>
+            {LAYER_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+          <Select
+            className="lg:col-span-2"
+            value={category}
+            aria-label="Category"
+            onChange={(event) => {
+              setCategory(event.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All categories</option>
+            {categories.map((value) => (
+              <option key={value} value={value}>
+                {humanize(value)}
+              </option>
+            ))}
+          </Select>
 
           <Select
-            className="lg:col-span-3"
+            className="lg:col-span-2"
             value={scanner}
             aria-label="Scanner"
             onChange={(event) => {
@@ -254,7 +326,7 @@ export function CodeFindingsPage() {
             />
             Open only
           </label>
-          <div className="flex items-center justify-end lg:col-span-3">
+          <div className="flex items-center justify-end lg:col-span-12">
             <Button variant="subtle" onClick={resetFilters} disabled={!filterActive}>
               <X className="h-3.5 w-3.5" />
               Reset filters
@@ -361,6 +433,11 @@ export function CodeFindingsPage() {
                         <span>·</span>
                         <span>confidence {Math.round(finding.confidence * 100)}%</span>
                       </p>
+                      {finding.affected_layers && finding.affected_layers.length > 0 ? (
+                        <div className="mt-1">
+                          <LayerTags layers={finding.affected_layers} />
+                        </div>
+                      ) : null}
                     </td>
                     <td className="px-3 py-2.5">
                       <Location path={finding.file_path} line={finding.start_line} />

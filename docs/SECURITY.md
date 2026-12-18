@@ -1,7 +1,7 @@
 # Security model
 
-This document is the security contract for both product areas — the operational incident
-workflow and Code Intelligence — as implemented and tested in this build. It favors
+This document is the security contract for the AgentOPS application and deployment
+troubleshooting product as implemented and tested in this build. It favors
 "refuse until proven safe" over "trust until proven malicious".
 
 ---
@@ -19,7 +19,7 @@ workflow and Code Intelligence — as implemented and tested in this build. It f
 
 ## 2. Authorization (RBAC)
 
-Roles: `admin`, `engineer`, `viewer`. Enforcement is server-side via FastAPI
+Roles: `admin`, `engineer` (displayed as Developer in the UI). Enforcement is server-side via FastAPI
 dependencies; the UI only mirrors it.
 
 | Rule | Enforcement |
@@ -33,9 +33,9 @@ Code Intelligence matrix (verified against the endpoints):
 
 | Action | Minimum role |
 | --- | --- |
-| View repositories, scans, findings, patches, PRs, investigations | viewer |
+| View repositories, scans, findings, patches, PRs, investigations, audit modules | any authenticated user |
 | Trigger/cancel scans, update findings, comment, investigate, create/validate/decide patches, request PRs | engineer |
-| Register or disconnect repositories, connect/revoke GitHub installations, sync repositories, view code settings | admin |
+| Register or disconnect repositories, connect/revoke GitHub installations, sync repositories, view code settings, manage users and invites | admin |
 
 ## 3. Tenant isolation
 
@@ -79,7 +79,7 @@ added in this phase).
   Pull requests (read/write) — no administration, no secrets reading, no org-wide
   permissions.
 
-## 6. Classic application hardening (operational product)
+## 6. Platform hardening
 
 - **Uploads** — extension, MIME and size validated; parsed in memory; raw files are not
   kept on disk. Log lines are redacted (emails, tokens, keys, IPs) before storage.

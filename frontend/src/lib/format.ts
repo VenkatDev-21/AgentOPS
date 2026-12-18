@@ -1,4 +1,5 @@
 import clsx, { type ClassValue } from 'clsx';
+import type { PricingStatus } from './types';
 
 export const cx = (...values: ClassValue[]): string => clsx(values);
 
@@ -73,6 +74,21 @@ export function formatNumber(value: number | null | undefined): string {
 export function formatCost(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—';
   return `$${value.toFixed(value < 1 ? 4 : 2)}`;
+}
+
+export function pricingStatusLabel(status: PricingStatus | null | undefined): string {
+  switch (status) {
+    case 'priced':
+      return 'Priced';
+    case 'unpriced':
+      return 'Unpriced';
+    case 'zero_usage':
+      return 'Zero usage';
+    case 'usage_unknown':
+      return 'Usage unknown';
+    default:
+      return '—';
+  }
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

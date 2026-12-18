@@ -120,6 +120,8 @@ class RepositoryCreate(BaseModel):
     is_demo: bool = False
     scanners: list[str] = Field(default_factory=list, max_length=40)
     scan_config: dict = Field(default_factory=dict)
+    website_url: str | None = Field(default=None, max_length=2048)
+    website_authorized: bool = False
 
     @field_validator("default_branch")
     @classmethod
@@ -137,6 +139,8 @@ class RepositoryUpdate(BaseModel):
     scanners: list[str] | None = Field(default=None, max_length=40)
     scan_config: dict | None = None
     language: Literal["python", "javascript", "typescript", "java", "unknown"] | None = None
+    website_url: str | None = Field(default=None, max_length=2048)
+    website_authorized: bool | None = None
 
 
 class RepositorySummary(BaseModel):
@@ -158,6 +162,8 @@ class RepositorySummary(BaseModel):
     detected_manifests: list[str] = []
     html_url: str | None
     last_scan_at: datetime | None
+    website_url: str | None = None
+    last_website_scan_at: datetime | None = None
     created_at: datetime
     open_findings: int = 0
     critical_findings: int = 0
@@ -170,6 +176,8 @@ class RepositoryDetail(RepositorySummary):
     scan_config: dict
     installation_id: uuid.UUID | None
     github_linked: bool
+    website_authorized: bool = False
+    website_scan_status: str | None = None
     findings_total: int = 0
     patches_awaiting_approval: int = 0
     capabilities: dict = Field(default_factory=dict)
@@ -177,10 +185,11 @@ class RepositoryDetail(RepositorySummary):
 
 # ----------------------------------------------------------------------- scan
 class ScanRequest(BaseModel):
-    mode: Literal["sandbox", "demo_fixture"] = "sandbox"
+    mode: Literal["sandbox", "demo_fixture", "website_health"] = "sandbox"
     branch: str | None = Field(default=None, max_length=160)
     commit_sha: str | None = Field(default=None, max_length=64, pattern=r"^[0-9a-fA-F]{7,64}$")
     scanners: list[str] | None = Field(default=None, max_length=40)
+    modules: list[str] | None = Field(default=None, max_length=12)
     reason: str = Field(default="manual scan", max_length=255)
 
 
@@ -233,6 +242,13 @@ class ScanJobSummary(BaseModel):
     summary: dict
     is_demo: bool = False
     created_at: datetime
+    audit_modules: list[str] = Field(default_factory=list)
+
+
+class ScanBlockedCheck(BaseModel):
+    scanner: str
+    status: str = "blocked"
+    reason: str
 
 
 class ScanJobDetail(ScanJobSummary):
@@ -240,6 +256,10 @@ class ScanJobDetail(ScanJobSummary):
     executions: list[ScanExecutionResponse] = Field(default_factory=list)
     findings_created: int = 0
     findings_updated: int = 0
+    stage: str = ""
+    checks_total: int = 0
+    checks_completed: int = 0
+    blocked_checks: list[ScanBlockedCheck] = Field(default_factory=list)
 
 
 class CodeCapabilities(BaseModel):
@@ -256,6 +276,8 @@ class CodeCapabilities(BaseModel):
     pull_requests: bool
     pull_request_reason: str
     artifact_storage: bool
+    website_scanning: bool = True
+    website_scanning_note: str = ""
 
 
 class ScanTriggerResponse(BaseModel):
@@ -287,6 +309,11 @@ class FindingSummary(BaseModel):
     last_seen_at: datetime
     assigned_to: ActorRef | None = None
     is_demo: bool
+    affected_layers: list[str] = Field(default_factory=list)
+    primary_layer: str = ""
+    business_impact: str = ""
+    false_positive_considerations: list[str] = Field(default_factory=list)
+    detection_source: str = ""
 
     @field_validator("title")
     @classmethod
@@ -329,6 +356,49 @@ class FindingCommentResponse(BaseModel):
     created_at: datetime
 
 
+class SourceVerificationCreate(BaseModel):
+    """Human-verified source location for a finding.
+
+    This records what an engineer confirmed by reading the repository source
+    (for example ``web/vercel.json`` line 40). It never modifies the target
+    repository and never changes the finding's status or severity.
+    """
+
+    file_path: str = Field(min_length=1, max_length=500)
+    start_line: int = Field(ge=1, le=1_000_000)
+    end_line: int | None = Field(default=None, ge=1, le=1_000_000)
+    commit_sha: str = Field(default="", max_length=64)
+    repository_url: str = Field(default="", max_length=500)
+    affected_directives: list[str] = Field(default_factory=list, max_length=12)
+    token: str = Field(default="", max_length=40)
+    script_execution_relaxed: bool | None = None
+    verification_method: str = Field(default="", max_length=500)
+    notes: str = Field(default="", max_length=4000)
+    current_line: str = Field(default="", max_length=2000)
+    recommended_line: str = Field(default="", max_length=2000)
+    suggested_diff: str = Field(default="", max_length=20000)
+
+
+class SourceVerificationResponse(BaseModel):
+    verified: bool = True
+    file_path: str
+    start_line: int
+    end_line: int | None = None
+    commit_sha: str = ""
+    repository_url: str = ""
+    affected_directives: list[str] = Field(default_factory=list)
+    token: str = ""
+    script_execution_relaxed: bool | None = None
+    verification_method: str = ""
+    notes: str = ""
+    current_line: str = ""
+    recommended_line: str = ""
+    suggested_diff: str = ""
+    verified_by: ActorRef | None = None
+    verified_at: datetime | None = None
+    event_id: uuid.UUID | None = None
+
+
 class FindingDetail(FindingSummary):
     description: str
     snippet: str
@@ -342,6 +412,7 @@ class FindingDetail(FindingSummary):
     comments: list[FindingCommentResponse] = Field(default_factory=list)
     patches: list[PatchSummary] = Field(default_factory=list)
     investigations: list[CodeInvestigationResponse] = Field(default_factory=list)
+    source_verification: SourceVerificationResponse | None = None
 
     @field_validator("description", "snippet")
     @classmethod
@@ -392,6 +463,27 @@ class CodeInvestigationResponse(BaseModel):
     error: str | None
     created_at: datetime
     ai_generated: bool = True
+    affected_component: str = ""
+    business_impact: str = ""
+    recommended_remediation: str = ""
+    validation_steps: list[str] = Field(default_factory=list)
+    auto_remediation_safe: bool = False
+    requires_manual_investigation: bool = False
+    affected_layers: list[str] = Field(default_factory=list)
+    analysis_mode: str = "deterministic"
+    issue: str = ""
+    why_happening: str = ""
+    technical_root_cause: str = ""
+    where_exactly: str = ""
+    supporting_evidence: list[str] = Field(default_factory=list)
+    security_impact: str = ""
+    confidence_analysis: str = ""
+    developer_action: list[str] = Field(default_factory=list)
+
+    @field_validator("validation_steps", mode="before")
+    @classmethod
+    def _default_validation_steps(cls, value):
+        return value or []
 
 
 class CodeInvestigationRequest(BaseModel):
@@ -468,12 +560,14 @@ class PatchSummary(BaseModel):
     generated_by: str
     provider: str
     validation_status: str | None
+    validation_blocked: bool = False
     created_at: datetime
 
 
 class PatchDetail(PatchSummary):
     diff: str
     rationale: str
+    validation_summary: dict = Field(default_factory=dict)
     files: list[PatchFileResponse] = Field(default_factory=list)
     validations: list[PatchValidationResponse] = Field(default_factory=list)
     approvals: list[PatchApprovalResponse] = Field(default_factory=list)
@@ -493,10 +587,164 @@ class PatchCreate(BaseModel):
     provider: str = Field(default="", max_length=40)
 
 
+class FixProposalRequest(BaseModel):
+    """Ask the remediation workflow to propose a safe fix for one finding.
+
+    ``file_content`` is the current text of the finding's file as supplied by
+    the caller. It is treated as data only: never written to disk and never
+    executed. High-risk domains and unsupported rules are refused.
+    """
+
+    instructions: str | None = Field(default=None, max_length=1000)
+    file_content: str | None = Field(default=None, max_length=200_000)
+    base_commit_sha: str | None = Field(default=None, max_length=64)
+
+
 class PatchDecision(BaseModel):
     decision: Literal["approved", "rejected", "changes_requested"]
     comment: str = Field(default="", max_length=4000)
     acknowledge_tests_not_run: bool = False
+
+
+# ------------------------------------------------------------- audit modules
+class AuditCheck(BaseModel):
+    key: str
+    name: str
+    status: Literal["supported", "requires_configuration", "unsupported"]
+    mode: str = ""
+    note: str = ""
+
+
+class AuditModule(BaseModel):
+    key: str
+    name: str
+    description: str
+    layer: str
+    status: Literal["supported", "partial", "requires_configuration", "unsupported"]
+    checks: list[AuditCheck] = Field(default_factory=list)
+    scanners: list[str] = Field(default_factory=list)
+    requirements: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+# ---------------------------------------------------------- website test
+class WebsiteTestRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    authorized: bool = False
+
+
+class WebsiteTestResponse(BaseModel):
+    valid: bool
+    normalized_url: str | None = None
+    host: str | None = None
+    authorization_confirmed: bool = False
+    connection_test: Literal["passed_validation", "failed"] = "failed"
+    reachability: str = "not_probed"
+    eligible_for_website_audit: bool = False
+    limitations: list[str] = Field(default_factory=list)
+    note: str = ""
+    error: str | None = None
+
+
+class GithubConnectionTestResponse(BaseModel):
+    configured: bool
+    verified: bool
+    installation_id: int
+    account_login: str | None = None
+    account_type: str | None = None
+    permissions: dict = Field(default_factory=dict)
+    repository_selection: str | None = None
+    status: str = "unknown"
+    last_synced_at: datetime | None = None
+    message: str = ""
+
+
+# ------------------------------------------------------- developer assistant
+class DeveloperPromptResponse(BaseModel):
+    finding_id: uuid.UUID
+    rule_id: str
+    title: str
+    severity: str
+    confidence: float
+    category: str
+    affected_layers: list[str] = Field(default_factory=list)
+    primary_layer: str = ""
+    analysis_mode: str = "deterministic"
+    provider: str = "deterministic"
+    ai_generated: bool = False
+    recommended_solution: str = ""
+    location_verified: bool = False
+    location: str = ""
+    source_verification: SourceVerificationResponse | None = None
+    implementation_explanation: str = ""
+    developer_prompt: str
+    patch_available: bool = False
+    suggested_patch: str | None = None
+    patch_id: uuid.UUID | None = None
+    test_cases: list[str] = Field(default_factory=list)
+    validation_instructions: list[str] = Field(default_factory=list)
+    regression_risk: str = ""
+    limitations: list[str] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------- final report
+class AuditReportFinding(BaseModel):
+    finding_id: uuid.UUID
+    rule_id: str
+    title: str
+    severity: str
+    confidence: float
+    category: str
+    status: str
+    scanner: str
+    kind: str = "scanner"
+    repository_full_name: str = ""
+    affected_layers: list[str] = Field(default_factory=list)
+    primary_layer: str = ""
+    location: str = ""
+    file_path: str = ""
+    start_line: int | None = None
+    end_line: int | None = None
+    evidence: dict = Field(default_factory=dict)
+    description: str = ""
+    business_impact: str = ""
+    false_positive_considerations: list[str] = Field(default_factory=list)
+    detection_source: str = ""
+    root_cause: str = ""
+    developer_instructions: list[str] = Field(default_factory=list)
+    recommended_remediation: str = ""
+    suggested_fix: str | None = None
+    validation_status: str = "not_started"
+    last_seen_at: datetime
+
+
+class AuditReportValidation(BaseModel):
+    sandbox_available: bool
+    sandbox_note: str
+    static_only_note: str = ""
+    patches_total: int = 0
+    patches_blocked: int = 0
+    patches_passed: int = 0
+    patches_pending: int = 0
+
+
+class AuditReportResponse(BaseModel):
+    generated_at: datetime
+    generated_by: str
+    scope_repository_id: uuid.UUID | None = None
+    scope_repository_full_name: str = ""
+    targets: list[str] = Field(default_factory=list)
+    executive_summary: str
+    counts_by_severity: dict[str, int] = Field(default_factory=dict)
+    counts_by_layer: dict[str, int] = Field(default_factory=dict)
+    counts_by_status: dict[str, int] = Field(default_factory=dict)
+    findings: list[AuditReportFinding] = Field(default_factory=list)
+    modules: list[AuditModule] = Field(default_factory=list)
+    unsupported_checks: list[str] = Field(default_factory=list)
+    validation: AuditReportValidation
+    recommendations: list[str] = Field(default_factory=list)
+    residual_risks: list[str] = Field(default_factory=list)
+    markdown: str
 
 
 # ------------------------------------------------------------------------- PR
@@ -524,8 +772,10 @@ class PullRequestCreate(BaseModel):
     base_branch: str | None = Field(default=None, max_length=160)
     title: str | None = Field(default=None, max_length=255)
     body: str | None = Field(default=None, max_length=20000)
-    # AgentOps does not push branches. Set this only after the validated fix
-    # branch has been pushed to GitHub by an authorized engineer or CI job.
+    # AgentOps does not generate patch diffs or push branches. Set this only
+    # after the validated fix branch has been pushed to GitHub by an authorized
+    # engineer or CI job. It is a preflight assertion, not proof: the server
+    # still verifies the branch exists on GitHub before creating the PR.
     head_branch_ready: bool = False
 
 
@@ -586,6 +836,11 @@ PatchDetail.model_rebuild()
 
 __all__ = [
     "ActorRef",
+    "AuditCheck",
+    "AuditModule",
+    "AuditReportFinding",
+    "AuditReportResponse",
+    "AuditReportValidation",
     "CodeAuditEventResponse",
     "CodeCapabilities",
     "CodeInvestigationRequest",
@@ -593,6 +848,7 @@ __all__ = [
     "CodeInvestigationSummary",
     "CodeSummary",
     "CodeTrendResponse",
+    "DeveloperPromptResponse",
     "FindingBulkUpdate",
     "FindingCommentCreate",
     "FindingCommentResponse",
@@ -601,6 +857,8 @@ __all__ = [
     "FindingOccurrenceResponse",
     "FindingSummary",
     "FindingUpdate",
+    "FixProposalRequest",
+    "GithubConnectionTestResponse",
     "GithubDiscoveryResponse",
     "GithubInstallRequest",
     "GithubInstallationResponse",
@@ -621,9 +879,12 @@ __all__ = [
     "RepositoryDetail",
     "RepositorySummary",
     "RepositoryUpdate",
+    "ScanBlockedCheck",
     "ScanExecutionResponse",
     "ScanJobDetail",
     "ScanJobSummary",
     "ScanRequest",
     "ScanTriggerResponse",
+    "WebsiteTestRequest",
+    "WebsiteTestResponse",
 ]

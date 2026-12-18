@@ -27,9 +27,8 @@ DEFAULT_ORGANIZATION_SLUG = "agentops"
 DEFAULT_ORGANIZATION_NAME = "AgentOps Demo Organization"
 
 ROLE_DESCRIPTIONS: dict[str, str] = {
-    RoleName.ADMIN: "Full administration: user management, settings, approvals and execution.",
-    RoleName.ENGINEER: "Investigate incidents, run agents, submit and approve remediation.",
-    RoleName.VIEWER: "Read-only access to dashboards, incidents, logs and reports.",
+    RoleName.ADMIN: "Full administration: users, settings, integrations and approvals.",
+    RoleName.ENGINEER: "Connect projects, run analyses, review findings and approve fixes.",
 }
 
 
@@ -66,7 +65,7 @@ def ensure_roles(db: Session) -> dict[str, Role]:
 
 
 def bootstrap_identity(db: Session) -> Organization:
-    """Idempotent startup step: default org + the three system roles."""
+    """Idempotent startup step: default org + the two system roles."""
     organization = get_or_create_default_organization(db)
     ensure_roles(db)
     return organization

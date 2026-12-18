@@ -14,6 +14,7 @@ from app.db.models.code import Repository, ScanJob
 from app.db.models.enums import ScanExecutionMode, ScanJobStatus, ScanTrigger
 from app.repositories.code_intelligence import ScanJobRepository
 from app.scanners.registry import registry
+from app.services.audit_modules import normalize_modules, scanners_for_modules
 from app.services.scan_execution import job_dedupe_key
 
 # Repeat triggers inside this window (e.g. a webhook storm, a double click)
@@ -43,14 +44,17 @@ def enqueue_scan(
     branch: str | None = None,
     commit_sha: str | None = None,
     scanners: list[str] | None = None,
+    modules: list[str] | None = None,
     requested_by_id: uuid.UUID | None = None,
     allow_blocked: bool = True,
     now: datetime | None = None,
 ) -> tuple[ScanJob | None, bool]:
     """Create (or reuse) a queued scan job.
 
-    Returns ``(job, deduplicated)``. ``None`` is returned when the caller asked
-    not to create blocked rows (used by webhooks while no sandbox exists).
+    Returns ``(job, deduplicated)``. ``None`` is returned only when the caller
+    explicitly sets ``allow_blocked=False`` and the sandbox is unavailable;
+    otherwise an unavailable sandbox produces a ``blocked`` job whose status is
+    separate from any webhook acknowledgement.
 
     Deduplication collapses repeat triggers inside a five-minute bucket while
     the previous job is still queued or running. Once that job reaches a
@@ -59,8 +63,27 @@ def enqueue_scan(
     """
     timestamp = now or utcnow()
     target_branch = branch or repository.default_branch
-    selected = scanners_for(repository, scanners)
-    key = job_dedupe_key(repository.id, target_branch, commit_sha, mode, selected)
+    selected_modules = normalize_modules(modules)
+    if mode == ScanExecutionMode.WEBSITE_HEALTH:
+        selected = ["website_health"]
+    elif selected_modules:
+        base = scanners_for(repository, scanners)
+        allowed = scanners_for_modules(selected_modules)
+        if not allowed:
+            raise ValueError(
+                "The selected audit modules do not run repository scanners. Use the website "
+                "audit instead."
+            )
+        selected = sorted(set(base) & allowed)
+        if not selected:
+            raise ValueError(
+                "None of the repository's scanners apply to the selected audit modules."
+            )
+    else:
+        selected = scanners_for(repository, scanners)
+    key = job_dedupe_key(
+        repository.id, target_branch, commit_sha, mode, selected, selected_modules
+    )
     bucket = int(timestamp.timestamp()) // _DEDUPE_BUCKET_SECONDS
     dedupe_key = f"{key}:{bucket}"
 
@@ -83,6 +106,7 @@ def enqueue_scan(
         branch=target_branch,
         commit_sha=commit_sha,
         scanners=selected,
+        modules=selected_modules,
         requested_by_id=requested_by_id,
         allow_blocked=allow_blocked,
         timestamp=timestamp,
@@ -105,6 +129,7 @@ def _build_job(
     requested_by_id: uuid.UUID | None,
     allow_blocked: bool,
     timestamp: datetime,
+    modules: list[str] | None = None,
 ) -> ScanJob | None:
     del db  # kept for signature symmetry with future executors
     job = ScanJob(
@@ -121,6 +146,8 @@ def _build_job(
         queued_at=timestamp,
         max_attempts=settings.code_scan_max_attempts,
     )
+    if modules:
+        job.summary = {"audit_modules": list(modules)}
 
     sandbox_missing = mode == ScanExecutionMode.SANDBOX and not settings.sandbox_available
     if sandbox_missing:
@@ -129,8 +156,8 @@ def _build_job(
         job.status = ScanJobStatus.BLOCKED
         job.blocked_reason = "sandbox_not_configured"
         job.error = (
-            "No isolated sandbox runner is configured (SANDBOX_RUNNER_URL). "
-            "Repository tooling is not executed on the API host."
+            "No isolated sandbox runner is configured (SANDBOX_RUNNER_URL and "
+            "SANDBOX_RUNNER_TOKEN). Repository tooling is not executed on the API host."
         )
         job.finished_at = timestamp
     return job

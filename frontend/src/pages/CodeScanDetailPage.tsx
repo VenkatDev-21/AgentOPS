@@ -90,6 +90,12 @@ export function CodeScanDetailPage() {
             <Link to="/code/scans" className="btn-ghost">
               Scan history
             </Link>
+            <Link
+              to={`/code/scans/new?repository=${job.repository_id}`}
+              className="btn-ghost"
+            >
+              Retry scan
+            </Link>
             {active && can('engineer') ? (
               <Button variant="danger" loading={cancel.isPending} onClick={() => cancel.mutate()}>
                 <Ban className="h-4 w-4" />
@@ -107,14 +113,44 @@ export function CodeScanDetailPage() {
         <StatusBadge status={job.status} />
         {job.is_demo ? <DemoBadge /> : null}
         <Tag>{humanize(job.execution_mode)}</Tag>
+        {job.stage ? <Tag>stage: {humanize(job.stage)}</Tag> : null}
         <Tag>{job.trigger}</Tag>
         {job.requested_by ? <Tag>requested by {job.requested_by.full_name}</Tag> : null}
+        {job.audit_modules && job.audit_modules.length > 0 ? (
+          <Tag>{job.audit_modules.length} audit module(s)</Tag>
+        ) : null}
       </div>
 
       {job.blocked_reason ? (
         <div className="mb-4 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm text-warning">
           Blocked: {job.blocked_reason.replace(/_/g, ' ')}. The job never ran; nothing was recorded
           as a scan result.
+        </div>
+      ) : null}
+
+      {job.blocked_checks && job.blocked_checks.length > 0 ? (
+        <div className="mb-4 rounded-lg border border-warning/25 bg-warning/5 px-3 py-2.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-warning">
+            Blocked checks and reasons
+          </p>
+          <ul className="mt-1 space-y-1">
+            {job.blocked_checks.map((check, index) => (
+              <li key={`${check.scanner}-${index}`} className="text-[11.5px] text-warning">
+                <span className="mono">{check.scanner}</span>{' '}
+                <span className="text-warning/80">({check.status.replace(/_/g, ' ')})</span> —{' '}
+                {check.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {job.audit_modules && job.audit_modules.length > 0 ? (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+          <span>Audit modules in scope:</span>
+          {job.audit_modules.map((key) => (
+            <Tag key={key}>{humanize(key)}</Tag>
+          ))}
         </div>
       ) : null}
 
@@ -154,8 +190,18 @@ export function CodeScanDetailPage() {
       {active ? (
         <div className="mb-4">
           <ProgressBar value={job.progress} />
-          <p className="mt-1 text-[11px] text-muted">{job.progress}% reported by the worker</p>
+          <p className="mt-1 text-[11px] text-muted">
+            {job.progress}% reported by the worker
+            {job.checks_total
+              ? ` · ${job.checks_completed ?? 0} of ${job.checks_total} checks completed`
+              : ''}
+          </p>
         </div>
+      ) : null}
+      {!active && job.checks_total ? (
+        <p className="mb-3 text-[11px] text-muted">
+          {job.checks_completed ?? 0} of {job.checks_total} checks completed before the job stopped.
+        </p>
       ) : null}
 
       <div className="grid gap-3 lg:grid-cols-[1.3fr_1fr]">
@@ -235,6 +281,10 @@ export function CodeScanDetailPage() {
               <span className="text-xs">
                 {job.requested_scanners.length > 0 ? job.requested_scanners.join(', ') : 'repository defaults'}
               </span>
+            </KeyValue>
+            <KeyValue label="Stage">{job.stage ? humanize(job.stage) : '—'}</KeyValue>
+            <KeyValue label="Checks">
+              {job.checks_total ? `${job.checks_completed ?? 0} / ${job.checks_total}` : '—'}
             </KeyValue>
           </dl>
           <div className="border-t border-line px-4 py-3">

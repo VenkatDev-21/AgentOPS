@@ -122,6 +122,28 @@ export function CodeGithubPage() {
     },
   });
 
+  const openDiscover = (installationId: number) => {
+    if (!sync.isPending) sync.reset();
+    setSelected(new Set());
+    setDiscoverFor(installationId);
+  };
+
+  const closeDiscover = () => {
+    if (!sync.isPending) sync.reset();
+    setSelected(new Set());
+    setDiscoverFor(null);
+  };
+
+  const openDisconnect = (installationId: number) => {
+    if (!disconnect.isPending) disconnect.reset();
+    setDisconnectFor(installationId);
+  };
+
+  const closeDisconnect = () => {
+    if (!disconnect.isPending) disconnect.reset();
+    setDisconnectFor(null);
+  };
+
   const repos = useMemo(() => discovery.data?.repositories ?? [], [discovery.data]);
   const toggle = (id: number) =>
     setSelected((current) => {
@@ -181,6 +203,11 @@ export function CodeGithubPage() {
       ) : null}
 
       <ErrorNote error={status.error} />
+      {discoverFor === null && sync.error ? (
+        <div className="mb-4">
+          <ErrorNote error={sync.error} />
+        </div>
+      ) : null}
 
       {status.isLoading ? (
         <div className="py-16">
@@ -294,10 +321,7 @@ export function CodeGithubPage() {
                         <Button
                           variant="ghost"
                           className="!px-2 !py-1 text-xs"
-                          onClick={() => {
-                            setSelected(new Set());
-                            setDiscoverFor(installation.installation_id);
-                          }}
+                          onClick={() => openDiscover(installation.installation_id)}
                         >
                           <Search className="h-3.5 w-3.5" />
                           Discover
@@ -314,7 +338,7 @@ export function CodeGithubPage() {
                         <Button
                           variant="danger"
                           className="!px-2 !py-1 text-xs"
-                          onClick={() => setDisconnectFor(installation.installation_id)}
+                          onClick={() => openDisconnect(installation.installation_id)}
                         >
                           <Unplug className="h-3.5 w-3.5" />
                           Disconnect
@@ -357,16 +381,13 @@ export function CodeGithubPage() {
       {/* Discover modal */}
       <Modal
         open={discoverFor !== null}
-        onClose={() => {
-          setDiscoverFor(null);
-          setSelected(new Set());
-        }}
+        onClose={closeDiscover}
         title="Discover repositories"
         description="Repositories the installation can see on GitHub. Select the ones to register locally."
         width="max-w-3xl"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setDiscoverFor(null)}>
+            <Button variant="ghost" onClick={closeDiscover}>
               Cancel
             </Button>
             <Button
@@ -444,12 +465,12 @@ export function CodeGithubPage() {
       {/* Disconnect modal */}
       <Modal
         open={disconnectFor !== null}
-        onClose={() => setDisconnectFor(null)}
+        onClose={closeDisconnect}
         title="Disconnect installation"
         description="Repositories linked to this installation are paused, not deleted. Findings and audit history stay."
         footer={
           <>
-            <Button variant="ghost" onClick={() => setDisconnectFor(null)}>
+            <Button variant="ghost" onClick={closeDisconnect}>
               Cancel
             </Button>
             <Button

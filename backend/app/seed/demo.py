@@ -33,7 +33,6 @@ class DemoUser:
 DEMO_USERS: tuple[DemoUser, ...] = (
     DemoUser("admin@agentops.dev", "Aarav Mehta", RoleName.ADMIN, "Admin@12345"),
     DemoUser("engineer@agentops.dev", "Priya Sharma", RoleName.ENGINEER, "Engineer@12345"),
-    DemoUser("viewer@agentops.dev", "Rahul Verma", RoleName.VIEWER, "Viewer@12345"),
 )
 
 

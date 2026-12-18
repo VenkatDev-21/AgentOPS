@@ -40,6 +40,28 @@ def _detail(error: object, *, limit: int = 300) -> str:
     return text[:limit] or "no further detail"
 
 
+def _extract_usage(response: Any) -> tuple[int, int, bool]:
+    """Return ``(prompt, completion, reported)`` from the SDK response."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return 0, 0, False
+    if isinstance(usage, dict):
+        if "input_tokens" not in usage and "output_tokens" not in usage:
+            return 0, 0, False
+        return (
+            int(usage.get("input_tokens") or 0),
+            int(usage.get("output_tokens") or 0),
+            True,
+        )
+    if not (hasattr(usage, "input_tokens") or hasattr(usage, "output_tokens")):
+        return 0, 0, False
+    return (
+        int(getattr(usage, "input_tokens", 0) or 0),
+        int(getattr(usage, "output_tokens", 0) or 0),
+        True,
+    )
+
+
 class OpenAIProvider(LLMProvider):
     name = "openai"
 
@@ -151,33 +173,47 @@ class OpenAIProvider(LLMProvider):
         except openai.APIError as exc:
             raise LLMError(f"OpenAI SDK error: {_detail(exc)}") from exc
 
+        # Extract usage first so error/incomplete/empty responses that still
+        # carry provider token metadata keep that usage on the raised error.
+        prompt_tokens, completion_tokens, usage_reported = _extract_usage(response)
         if getattr(response, "error", None):
-            raise LLMError(f"OpenAI returned an error response: {_detail(response.error)}")
+            raise LLMError(
+                f"OpenAI returned an error response: {_detail(response.error)}",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                usage_reported=usage_reported,
+            )
 
         status = getattr(response, "status", None)
         if status == "incomplete":
             reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
             raise LLMError(
                 "OpenAI response was incomplete "
-                f"(reason: {reason or 'unknown'}); raise LLM_MAX_OUTPUT_TOKENS."
+                f"(reason: {reason or 'unknown'}); raise LLM_MAX_OUTPUT_TOKENS.",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                usage_reported=usage_reported,
             )
 
         text = (getattr(response, "output_text", "") or "").strip()
         if not text:
             raise LLMError(
                 f"OpenAI returned no text (status: {status or 'unknown'}). "
-                "The model may have refused the request."
+                "The model may have refused the request.",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                usage_reported=usage_reported,
             )
 
-        usage = getattr(response, "usage", None)
         return LLMResponse(
             text=text,
             provider=self.name,
             model=str(getattr(response, "model", self.model) or self.model),
-            prompt_tokens=int(getattr(usage, "input_tokens", 0) or 0),
-            completion_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             latency_ms=int((time.perf_counter() - started) * 1000),
             raw={"response_id": str(getattr(response, "id", "") or ""), "status": status},
+            usage_reported=usage_reported,
         )
 
 

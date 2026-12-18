@@ -163,6 +163,20 @@ class Settings(BaseSettings):
     health_check_timeout_seconds: int = 5
     health_check_max_response_bytes: int = 8192
 
+    # --- Website discovery and health audits --------------------------------
+    # Bounded probes run only against the website URL registered on a
+    # repository with explicit authorization. Every request (including each
+    # redirect hop) is re-validated with SSRF rules; private/loopback ranges
+    # stay blocked unless the host is explicitly listed here (testing only).
+    website_scan_timeout_seconds: float = 8.0
+    website_scan_max_requests: int = 20
+    website_scan_max_links: int = 12
+    website_scan_max_assets: int = 12
+    website_scan_max_response_bytes: int = 262144
+    website_scan_max_redirects: int = 5
+    website_scan_user_agent: str = "AgentOps-WebsiteAudit/1.0"
+    website_scan_allowed_hosts: list[str] = []
+
     @field_validator("database_url")
     @classmethod
     def _normalize_postgres_driver(cls, value: str) -> str:
@@ -179,7 +193,9 @@ class Settings(BaseSettings):
                 return "postgresql+psycopg://" + value[len(prefix) :]
         return value
 
-    @field_validator("cors_origins", "health_check_allowlist", mode="before")
+    @field_validator(
+        "cors_origins", "health_check_allowlist", "website_scan_allowed_hosts", mode="before"
+    )
     @classmethod
     def _split_csv(cls, value: object) -> object:
         """Split a comma separated string when the settings are built in code.
@@ -234,7 +250,16 @@ class Settings(BaseSettings):
 
     @property
     def sandbox_available(self) -> bool:
-        return self.sandbox_execution_enabled and bool(self.sandbox_runner_url)
+        """True only when execution is enabled and the runner can be called.
+
+        The runner rejects every request without its bearer token, so a URL
+        alone is not an available sandbox.
+        """
+        return bool(
+            self.sandbox_execution_enabled
+            and self.sandbox_runner_url
+            and self.sandbox_runner_token
+        )
 
     @property
     def artifact_store_available(self) -> bool:

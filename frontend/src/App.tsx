@@ -6,19 +6,12 @@ import { AppShell } from '@/app/AppShell';
 import { Spinner } from '@/components/ui';
 import { LoginPage } from '@/pages/LoginPage';
 import { DashboardPage } from '@/pages/DashboardPage';
-import { IncidentsPage } from '@/pages/IncidentsPage';
-import { IncidentDetailPage } from '@/pages/IncidentDetailPage';
-import { InvestigationsPage } from '@/pages/InvestigationsPage';
-import { InvestigationDetailPage } from '@/pages/InvestigationDetailPage';
-import { ApprovalsPage } from '@/pages/ApprovalsPage';
-import { LogsPage } from '@/pages/LogsPage';
-import { ServicesPage } from '@/pages/ServicesPage';
-import { ServiceMapPage } from '@/pages/ServiceMapPage';
-import { KnowledgePage } from '@/pages/KnowledgePage';
-import { ReportsPage } from '@/pages/ReportsPage';
 import { AuditPage } from '@/pages/AuditPage';
 import { UsersPage } from '@/pages/UsersPage';
-import { CodeOverviewPage } from '@/pages/CodeOverviewPage';
+import { SettingsPage } from '@/pages/SettingsPage';
+import { CodeConnectionsPage } from '@/pages/CodeConnectionsPage';
+import { CodeAuditWorkflowPage } from '@/pages/CodeAuditWorkflowPage';
+import { CodeAuditReportPage } from '@/pages/CodeAuditReportPage';
 import { CodeRepositoriesPage } from '@/pages/CodeRepositoriesPage';
 import { CodeRepositoryDetailPage } from '@/pages/CodeRepositoryDetailPage';
 import { CodeScansPage } from '@/pages/CodeScansPage';
@@ -87,49 +80,33 @@ export function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route element={<ProtectedLayout />}>
         <Route path="/" element={<DashboardPage />} />
-        <Route path="/incidents" element={<IncidentsPage />} />
-        <Route path="/incidents/:incidentId" element={<IncidentDetailPage />} />
-        <Route path="/investigations" element={<InvestigationsPage />} />
-        <Route path="/investigations/:runId" element={<InvestigationDetailPage />} />
-        <Route path="/approvals" element={<ApprovalsPage />} />
-        <Route path="/code" element={<CodeOverviewPage />} />
-        <Route path="/code/health" element={<CodeOverviewPage variant="health" />} />
+
+        {/* Projects */}
         <Route path="/code/repositories" element={<CodeRepositoriesPage />} />
         <Route path="/code/repositories/:repositoryId" element={<CodeRepositoryDetailPage />} />
+
+        {/* Analysis */}
+        <Route path="/code/audit" element={<CodeAuditWorkflowPage />} />
+        <Route path="/code/reports/audit" element={<CodeAuditReportPage />} />
         <Route path="/code/scans/new" element={<CodeScansPage variant="new" />} />
         <Route path="/code/scans" element={<CodeScansPage variant="history" />} />
         <Route path="/code/scans/:scanId" element={<CodeScanDetailPage />} />
+
+        {/* Findings & Fixes */}
         <Route path="/code/findings" element={<CodeFindingsPage />} />
         <Route path="/code/findings/:findingId" element={<CodeFindingDetailPage />} />
         <Route path="/code/investigations" element={<CodeInvestigationsPage />} />
         <Route path="/code/fixes" element={<CodeInvestigationsPage variant="fixes" />} />
         <Route path="/code/patches/:patchId" element={<CodePatchDetailPage />} />
         <Route path="/code/approvals" element={<CodeApprovalsPage />} />
-        <Route path="/code/validation" element={<CodeApprovalsPage variant="validation" />} />
         <Route path="/code/pull-requests" element={<CodePullRequestsPage />} />
         <Route path="/code/activity" element={<CodeActivityPage />} />
-        <Route path="/code/reports" element={<CodeActivityPage variant="reports" />} />
-        <Route
-          path="/code/github"
-          element={
-            <AdminOnly>
-              <CodeGithubPage />
-            </AdminOnly>
-          }
-        />
-        <Route
-          path="/code/settings"
-          element={
-            <AdminOnly>
-              <CodeSettingsPage />
-            </AdminOnly>
-          }
-        />
-        <Route path="/logs" element={<LogsPage />} />
-        <Route path="/services" element={<ServicesPage />} />
-        <Route path="/service-map" element={<ServiceMapPage />} />
-        <Route path="/knowledge" element={<KnowledgePage />} />
-        <Route path="/reports" element={<ReportsPage />} />
+
+        {/* Integrations */}
+        <Route path="/code/connections" element={<CodeConnectionsPage />} />
+
+        {/* Settings */}
+        <Route path="/settings" element={<SettingsPage />} />
         <Route
           path="/audit"
           element={
@@ -146,6 +123,29 @@ export function App() {
             </AdminOnly>
           }
         />
+        <Route
+          path="/code/github"
+          element={
+            <AdminOnly>
+              <CodeGithubPage />
+            </AdminOnly>
+          }
+        />
+        <Route
+          path="/code/settings"
+          element={
+            <AdminOnly>
+              <CodeSettingsPage />
+            </AdminOnly>
+          }
+        />
+
+        {/* Removed surfaces: send old bookmarks to the surviving destination. */}
+        <Route path="/code" element={<Navigate to="/" replace />} />
+        <Route path="/code/health" element={<Navigate to="/" replace />} />
+        <Route path="/code/validation" element={<Navigate to="/code/approvals" replace />} />
+        <Route path="/code/reports" element={<Navigate to="/code/reports/audit" replace />} />
+
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>

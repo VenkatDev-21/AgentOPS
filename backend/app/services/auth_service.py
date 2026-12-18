@@ -8,7 +8,12 @@ from fastapi import Request
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.errors import AuthenticationError, ConflictError, ServiceUnavailableError
+from app.core.errors import (
+    AuthenticationError,
+    ConflictError,
+    ServiceUnavailableError,
+    UnprocessableError,
+)
 from app.core.security import (
     create_access_token,
     hash_password,
@@ -48,9 +53,16 @@ class AuthService:
             if organization is None or not organization.is_active:
                 raise AuthenticationError("This invitation is no longer valid.")
             role_name: str = invite.role
+            if role_name not in roles:
+                # Invitations issued for a role that has since been retired cannot
+                # be redeemed; ask for a new one.
+                raise UnprocessableError(
+                    "This invitation was issued for a role that is no longer available. "
+                    "Ask an administrator for a new invitation."
+                )
         else:
             # Without an invitation this is an unattended signup. In production
-            # it would hand a working engineer account in the default
+            # it would hand a working developer account in the default
             # organization to any anonymous caller, so it is refused unless the
             # operator opted in. Development and test keep the convenience.
             if settings.is_production and not settings.allow_public_registration:

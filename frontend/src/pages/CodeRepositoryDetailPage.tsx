@@ -1,7 +1,14 @@
 import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Github, ScanLine, Settings2, ShieldAlert, Unplug } from 'lucide-react';
+import {
+  Github,
+  Globe,
+  ScanLine,
+  Settings2,
+  ShieldAlert,
+  Unplug,
+} from 'lucide-react';
 import { api } from '@/lib/api';
 import { humanize, relativeTime } from '@/lib/format';
 import { useAuth } from '@/app/AuthProvider';
@@ -36,6 +43,7 @@ type Tab = 'overview' | 'scans' | 'findings' | 'config';
 
 export function CodeRepositoryDetailPage() {
   const { repositoryId = '' } = useParams();
+  const navigate = useNavigate();
   const { can } = useAuth();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<Tab>('overview');
@@ -46,6 +54,8 @@ export function CodeRepositoryDetailPage() {
     scan_enabled: boolean;
     status: 'active' | 'paused';
     scanners: string;
+    website_url: string;
+    website_authorized: boolean;
   } | null>(null);
 
   const repository = useQuery({
@@ -90,10 +100,25 @@ export function CodeRepositoryDetailPage() {
           .split(',')
           .map((key) => key.trim())
           .filter(Boolean),
+        website_url: config?.website_url.trim() || null,
+        website_authorized: config?.website_authorized,
       }),
     onSuccess: () => {
       setConfig(null);
       invalidate();
+    },
+  });
+
+  const auditWebsite = useMutation({
+    mutationFn: () =>
+      api.code.scans.trigger(repositoryId, {
+        mode: 'website_health',
+        reason: 'authorized website audit',
+      }),
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({ queryKey: ['code-scans'] });
+      void queryClient.invalidateQueries({ queryKey: ['code-repository-scans', repositoryId] });
+      navigate(`/code/scans/${result.job.id}`);
     },
   });
 
@@ -139,6 +164,8 @@ export function CodeRepositoryDetailPage() {
       scan_enabled: data.scan_enabled,
       status: data.status === 'paused' ? 'paused' : 'active',
       scanners: data.scanners.join(', '),
+      website_url: data.website_url ?? '',
+      website_authorized: Boolean(data.website_authorized),
     });
 
   const applicableScanners = (scanners.data ?? []).filter(
@@ -153,6 +180,20 @@ export function CodeRepositoryDetailPage() {
         description={data.description || 'No description recorded for this repository.'}
         actions={
           <>
+            {can('engineer') &&
+            data.status === 'active' &&
+            data.scan_enabled &&
+            data.website_url &&
+            data.website_authorized ? (
+              <Button
+                variant="subtle"
+                loading={auditWebsite.isPending}
+                onClick={() => auditWebsite.mutate()}
+              >
+                <Globe className="h-4 w-4" />
+                Audit website
+              </Button>
+            ) : null}
             {can('engineer') && data.status === 'active' && data.scan_enabled ? (
               <Link to={`/code/scans/new?repository=${data.id}`} className="btn-primary">
                 <ScanLine className="h-4 w-4" />
@@ -180,6 +221,26 @@ export function CodeRepositoryDetailPage() {
         <Tag>{humanize(data.language)}</Tag>
         <Tag>{data.default_branch}</Tag>
         {data.is_demo ? <DemoBadge /> : null}
+        {data.website_url ? (
+          <a
+            href={data.website_url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            {data.website_url}
+          </a>
+        ) : (
+          <span className="text-[11px] text-muted">no website registered</span>
+        )}
+        {data.website_url ? (
+          data.website_authorized ? (
+            <Tag>website authorized</Tag>
+          ) : (
+            <Tag>website not authorized</Tag>
+          )
+        ) : null}
         {data.scan_enabled ? <Tag>scanning enabled</Tag> : <Tag>scanning disabled</Tag>}
         {data.github_linked ? (
           <span className="inline-flex items-center gap-1 text-[11px] text-sub">
@@ -190,6 +251,7 @@ export function CodeRepositoryDetailPage() {
         )}
       </div>
 
+      <ErrorNote error={auditWebsite.error} />
       <CapabilityStrip capabilities={data.capabilities} />
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -259,6 +321,51 @@ export function CodeRepositoryDetailPage() {
             ) : (
               <div className="px-4 pb-4 text-xs text-muted">No scans recorded.</div>
             )}
+          </Card>
+          <Card className="lg:col-span-2">
+            <CardHeader
+              title="Website reliability"
+              subtitle="Authorized website probes against the registered URL"
+            />
+            <div className="grid gap-4 px-4 pb-4 sm:grid-cols-2">
+              <dl className="grid gap-2.5 sm:grid-cols-2">
+                <KeyValue label="Website URL">{data.website_url ?? 'not registered'}</KeyValue>
+                <KeyValue label="Testing authorization">
+                  {data.website_url
+                    ? data.website_authorized
+                      ? 'recorded'
+                      : 'not confirmed'
+                    : 'n/a'}
+                </KeyValue>
+                <KeyValue label="Last website audit">
+                  {relativeTime(data.last_website_scan_at)}
+                </KeyValue>
+                <KeyValue label="Website scan status">
+                  {data.website_scan_status ? humanize(data.website_scan_status) : 'no audit yet'}
+                </KeyValue>
+              </dl>
+              <div className="space-y-1.5 text-[11px] leading-relaxed text-muted">
+                <p>
+                  {data.capabilities?.website_scanning_note ||
+                    'Website audits run bounded HTTP probes from the worker against the authorized URL and same-host links only.'}
+                </p>
+                {data.website_url && data.website_authorized ? (
+                  <p>
+                    <Link
+                      to={`/code/scans/new?repository=${data.id}`}
+                      className="text-primary hover:underline"
+                    >
+                      Queue a website audit in the scan center
+                    </Link>
+                  </p>
+                ) : (
+                  <p className="text-warning">
+                    An administrator must add a website URL and confirm testing authorization
+                    before a website audit can run.
+                  </p>
+                )}
+              </div>
+            </div>
           </Card>
         </div>
       ) : null}
@@ -356,6 +463,14 @@ export function CodeRepositoryDetailPage() {
                 {data.installation_id ? 'linked' : 'none'}
               </KeyValue>
               <KeyValue label="Visibility">{data.is_private ? 'private' : 'public'}</KeyValue>
+              <KeyValue label="Website URL">{data.website_url ?? 'not registered'}</KeyValue>
+              <KeyValue label="Website authorization">
+                {data.website_url
+                  ? data.website_authorized
+                    ? 'recorded'
+                    : 'not confirmed'
+                  : 'n/a'}
+              </KeyValue>
             </dl>
             <div className="px-4 pb-4">
               <p className="text-[11px] text-muted">
@@ -435,6 +550,32 @@ export function CodeRepositoryDetailPage() {
                 onChange={(event) => setConfig({ ...config, description: event.target.value })}
               />
             </Field>
+            <Field
+              label="Website URL"
+              hint="Public HTTP(S) URL to audit. Leave empty to clear it."
+              className="sm:col-span-2"
+            >
+              <Input
+                value={config.website_url}
+                onChange={(event) => setConfig({ ...config, website_url: event.target.value })}
+                placeholder="https://app.example.com"
+                maxLength={500}
+              />
+            </Field>
+            <label className="flex items-start gap-2 text-xs sm:col-span-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={config.website_authorized}
+                onChange={(event) =>
+                  setConfig({ ...config, website_authorized: event.target.checked })
+                }
+              />
+              <span className="text-sub">
+                I am authorized to test this website. Website audits only run against URLs with
+                recorded authorization.
+              </span>
+            </label>
             <label className="flex items-center gap-2 text-xs sm:col-span-2">
               <input
                 type="checkbox"

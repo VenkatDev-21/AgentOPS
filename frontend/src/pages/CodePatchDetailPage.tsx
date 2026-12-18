@@ -97,10 +97,26 @@ export function CodePatchDetailPage() {
 
   const data = patch.data;
   const latestValidation = useMemo(() => data?.validations[0], [data]);
+  const validationBlocked = Boolean(
+    data?.validation_blocked ||
+      (data?.validation_summary && data.validation_summary.blocked === true),
+  );
+  const blockedReason =
+    data?.validation_summary && typeof data.validation_summary.blocked_reason === 'string'
+      ? data.validation_summary.blocked_reason
+      : null;
   const testsRan = Boolean(
     latestValidation && latestValidation.tests_status === 'passed' && latestValidation.tests_run > 0,
   );
   const approved = data?.approvals.find((approval) => approval.status === 'approved');
+  const prRetryable =
+    data?.pull_request?.status === 'blocked' || data?.pull_request?.status === 'failed';
+  const pushedBranchState =
+    data?.pull_request?.status === 'open'
+      ? 'verified by GitHub before the pull request opened'
+      : data?.pull_request?.blocked_reason === 'fix_branch_not_pushed'
+        ? 'not found on GitHub'
+        : 'not verified by AgentOps';
 
   if (patch.isLoading) {
     return (
@@ -164,7 +180,7 @@ export function CodePatchDetailPage() {
                 }}
               >
                 <GitPullRequest className="h-4 w-4" />
-                Open pull request
+                {prRetryable ? 'Retry pull request' : 'Open pull request'}
               </Button>
             ) : null}
           </>
@@ -182,6 +198,7 @@ export function CodePatchDetailPage() {
         ) : (
           <Tag>not validated</Tag>
         )}
+        {validationBlocked ? <Tag>validation blocked</Tag> : null}
         {data.repository_full_name ? (
           <RepoLink repositoryId={data.repository_id} fullName={data.repository_full_name} />
         ) : null}
@@ -224,8 +241,11 @@ export function CodePatchDetailPage() {
             <div className="px-4 pb-4">
               <DiffViewer diff={data.diff} />
               <p className="mt-2 text-[11px] text-muted">
-                AgentOps never applies this diff. An authorised engineer or CI job must push the
-                branch before a pull request can be opened.
+                This is a recommended patch stored for review. The Fix Agent can generate
+                deterministic single-file diffs from file content supplied by an engineer, but
+                AgentOps never applies this diff, commits it, or pushes branches. Validation records
+                static checks; approval records approver decisions. Neither proves the branch exists
+                on GitHub — the server verifies branch existence when a pull request is requested.
               </p>
             </div>
           </Card>
@@ -239,6 +259,17 @@ export function CodePatchDetailPage() {
               }
             />
             <div className="space-y-3 px-4 pb-4">
+              {validationBlocked ? (
+                <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-[11px] text-warning">
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    <span className="font-medium">Validation BLOCKED</span>
+                    {blockedReason ? ` (${blockedReason.replace(/_/g, ' ')})` : ''}: no isolated
+                    sandbox runner is configured, so repository tests could not execute. Static diff
+                    checks ran, but the change is unverified.
+                  </span>
+                </div>
+              ) : null}
               {latestValidation ? (
                 <>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
@@ -331,7 +362,7 @@ export function CodePatchDetailPage() {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <StatusBadge status={approval.status} />
                       <span className="text-sub">
-                        {approval.decided_by?.full_name ?? 'awaiting reviewer'}
+                        {approval.decided_by?.full_name ?? 'awaiting approver'}
                       </span>
                       {approval.acknowledged_tests_not_run ? (
                         <Tag>acknowledged tests not run</Tag>
@@ -352,6 +383,43 @@ export function CodePatchDetailPage() {
                 Tests did not run for this proposal. Approving requires acknowledging that explicitly.
               </p>
             ) : null}
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Remediation handoff"
+              subtitle="Each stage is separate; one does not imply the next"
+            />
+            <ul className="divide-y divide-line/60 px-4 pb-4 text-xs">
+              <li className="flex items-center justify-between gap-2 py-1.5">
+                <span className="text-sub">Recommended patch</span>
+                <Tag>stored diff · not applied</Tag>
+              </li>
+              <li className="flex items-center justify-between gap-2 py-1.5">
+                <span className="text-sub">Validated patch</span>
+                {latestValidation ? (
+                  <StatusBadge status={latestValidation.status} />
+                ) : (
+                  <Tag>not validated</Tag>
+                )}
+              </li>
+              <li className="flex items-center justify-between gap-2 py-1.5">
+                <span className="text-sub">Approved patch</span>
+                <StatusBadge status={data.status} />
+              </li>
+              <li className="flex items-center justify-between gap-2 py-1.5">
+                <span className="text-sub">Pushed branch</span>
+                <Tag>{pushedBranchState}</Tag>
+              </li>
+              <li className="flex items-center justify-between gap-2 py-1.5">
+                <span className="text-sub">Opened pull request</span>
+                {data.pull_request ? (
+                  <StatusBadge status={data.pull_request.status} />
+                ) : (
+                  <Tag>not requested</Tag>
+                )}
+              </li>
+            </ul>
           </Card>
 
           <Card>
@@ -409,7 +477,7 @@ export function CodePatchDetailPage() {
               {approved ? (
                 <p className="mt-2 flex items-center gap-1 text-[11px] text-success">
                   <ShieldCheck className="h-3 w-3" />
-                  Approved by {approved.decided_by?.full_name ?? 'a reviewer'}
+                  Approved by {approved.decided_by?.full_name ?? 'an approver'}
                 </p>
               ) : null}
               <ErrorNote error={openPr.error} />
@@ -481,7 +549,7 @@ export function CodePatchDetailPage() {
             </Button>
             <Button loading={openPr.isPending} onClick={() => openPr.mutate()}>
               <GitPullRequest className="h-4 w-4" />
-              Open pull request
+              {prRetryable ? 'Retry pull request' : 'Open pull request'}
             </Button>
           </>
         }
@@ -516,9 +584,10 @@ export function CodePatchDetailPage() {
               onChange={(event) => setPrDraft({ ...prDraft, head_branch_ready: event.target.checked })}
             />
             <span>
-              The branch <span className="mono">{data.branch_name}</span> has already been pushed to
-              GitHub. Leave unchecked and the attempt is recorded as blocked instead of failing
-              silently.
+              An engineer or CI job has already pushed{' '}
+              <span className="mono">{data.branch_name}</span> to GitHub. AgentOps does not push
+              branches. The server still verifies the branch exists on GitHub; if it is missing,
+              the attempt is recorded as blocked and can be retried after the branch is pushed.
             </span>
           </label>
           {data.capabilities ? (

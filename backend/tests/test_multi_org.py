@@ -110,9 +110,9 @@ def test_credentials_are_per_organization(client, demo_accounts, monkeypatch):
 
 
 def test_single_org_login_still_works_and_reports_organization(client, demo_accounts):
-    tokens = login(client, **demo_accounts["viewer"])
+    tokens = login(client, **demo_accounts["engineer"])
     assert tokens["organization"]["slug"] == "agentops"
-    assert tokens["user"]["roles"] == ["viewer"]
+    assert tokens["user"]["roles"] == ["engineer"]
 
 
 def test_provisioning_is_disabled_by_default(client, demo_accounts):
@@ -133,26 +133,26 @@ def test_invite_flow_grants_invited_role(client, demo_accounts, db):
     engineer = login(client, **demo_accounts["engineer"])
     forbidden = client.post(
         "/api/v1/organizations/invites",
-        json={"email": "someone@example.com", "role": "viewer"},
+        json={"email": "someone@example.com", "role": "engineer"},
         headers=auth_header(engineer["access_token"]),
     )
     assert forbidden.status_code == 403
 
     created = client.post(
         "/api/v1/organizations/invites",
-        json={"email": "Newbie@Example.com", "role": "viewer"},
+        json={"email": "Newbie@Example.com", "role": "admin"},
         headers=headers,
     )
     assert created.status_code == 201, created.text
     invite = created.json()
     assert invite["token"]
     assert invite["email"] == "newbie@example.com"
-    assert invite["role"] == "viewer"
+    assert invite["role"] == "admin"
 
     # A second active invitation for the same e-mail is refused.
     duplicate = client.post(
         "/api/v1/organizations/invites",
-        json={"email": "newbie@example.com", "role": "viewer"},
+        json={"email": "newbie@example.com", "role": "admin"},
         headers=headers,
     )
     assert duplicate.status_code == 409
@@ -169,14 +169,14 @@ def test_invite_flow_grants_invited_role(client, demo_accounts, db):
         "/api/v1/auth/register",
         json={
             "email": "newbie@example.com",
-            "full_name": "Invited Viewer",
+            "full_name": "Invited Admin",
             "password": "StrongPass123",
             "invite_token": invite["token"],
         },
     )
     assert registered.status_code == 201, registered.text
     body = registered.json()
-    assert body["user"]["roles"] == ["viewer"]
+    assert body["user"]["roles"] == ["admin"]
     assert body["organization"]["slug"] == "agentops"
 
     # The new member can actually use the account.
@@ -218,7 +218,7 @@ def test_invite_binds_the_exact_email(client, demo_accounts):
     admin = login(client, **demo_accounts["admin"])
     created = client.post(
         "/api/v1/organizations/invites",
-        json={"email": "expected@example.com", "role": "viewer"},
+        json={"email": "expected@example.com", "role": "engineer"},
         headers=auth_header(admin["access_token"]),
     )
     token = created.json()["token"]
@@ -240,7 +240,7 @@ def test_revoked_invite_rejected(client, demo_accounts):
     headers = auth_header(admin["access_token"])
     created = client.post(
         "/api/v1/organizations/invites",
-        json={"email": "revoked@example.com", "role": "viewer"},
+        json={"email": "revoked@example.com", "role": "engineer"},
         headers=headers,
     )
     invite_id = created.json()["id"]
@@ -271,7 +271,7 @@ def test_expired_invite_rejected(client, demo_accounts, db):
     admin = login(client, **demo_accounts["admin"])
     created = client.post(
         "/api/v1/organizations/invites",
-        json={"email": "stale@example.com", "role": "viewer"},
+        json={"email": "stale@example.com", "role": "engineer"},
         headers=auth_header(admin["access_token"]),
     )
     token = created.json()["token"]

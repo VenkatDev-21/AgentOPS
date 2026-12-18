@@ -45,6 +45,7 @@ from app.schemas.code_intelligence import (
     RepositoryDetail,
     RepositorySummary,
     RepositoryUpdate,
+    ScanBlockedCheck,
     ScanExecutionResponse,
     ScanJobDetail,
     ScanJobSummary,
@@ -55,6 +56,7 @@ from app.schemas.common import Page
 from app.services.audit_service import record_audit
 from app.services.code_capabilities import capabilities
 from app.services.scan_queue import enqueue_scan
+from app.services.website_audit import normalize_website_url
 
 
 class CodeRepositoryService:
@@ -114,6 +116,10 @@ class CodeRepositoryService:
             scan_config=dict(repository.scan_config or {}),
             installation_id=repository.installation_id,
             github_linked=repository.installation_id is not None,
+            website_authorized=bool(repository.website_authorized),
+            website_scan_status=self._website_scan_status(
+                actor.organization_id, repository.id
+            ),
             findings_total=self.findings.count_for_repository(
                 actor.organization_id, repository.id
             ),
@@ -134,6 +140,21 @@ class CodeRepositoryService:
                 "Demo repositories are disabled on this deployment (CODE_DEMO_SCANS_ENABLED=false)."
             )
         scanner_keys = self._validate_scanners(payload.scanners)
+        website_url: str | None = None
+        website_authorized = False
+        if payload.website_url and payload.website_url.strip():
+            website_url = normalize_website_url(
+                payload.website_url, list(settings.website_scan_allowed_hosts or [])
+            )
+            if not payload.website_authorized:
+                raise UnprocessableError(
+                    "Confirm you are authorized to scan this website before registering it."
+                )
+            website_authorized = True
+        elif payload.website_authorized:
+            raise UnprocessableError(
+                "Add a website URL before authorizing website scanning."
+            )
         owner, _, name = full_name.partition("/")
         repository = Repository(
             organization_id=actor.organization_id,
@@ -149,6 +170,8 @@ class CodeRepositoryService:
             scan_config=payload.scan_config,
             status=RepositoryStatus.ACTIVE,
             scan_enabled=True,
+            website_url=website_url,
+            website_authorized=website_authorized,
             created_by_id=actor.id,
         )
         self.repositories.add(repository)
@@ -159,7 +182,11 @@ class CodeRepositoryService:
             entity_type="repository",
             entity_id=str(repository.id),
             description=f"Registered repository {full_name}",
-            data={"is_demo": payload.is_demo, "language": payload.language},
+            data={
+                "is_demo": payload.is_demo,
+                "language": payload.language,
+                "has_website": website_url is not None,
+            },
         )
         record_audit(
             self.db,
@@ -215,6 +242,36 @@ class CodeRepositoryService:
                 if value != getattr(repository, field):
                     setattr(repository, field, value)
                     changed.append(field)
+
+        if "website_url" in updates:
+            raw_url = updates.pop("website_url")
+            if raw_url is None or not str(raw_url).strip():
+                if repository.website_url is not None or repository.website_authorized:
+                    repository.website_url = None
+                    repository.website_authorized = False
+                    changed.append("website_url")
+            else:
+                normalized_url = normalize_website_url(
+                    str(raw_url), list(settings.website_scan_allowed_hosts or [])
+                )
+                if normalized_url != repository.website_url:
+                    repository.website_url = normalized_url
+                    # A new target needs fresh authorization, even if the old
+                    # target was authorized before.
+                    repository.website_authorized = False
+                    changed.append("website_url")
+
+        if "website_authorized" in updates:
+            authorized = updates.pop("website_authorized")
+            if authorized is not None:
+                want = bool(authorized)
+                if want and not repository.website_url:
+                    raise UnprocessableError(
+                        "Add a website URL before authorizing website scanning."
+                    )
+                if want != bool(repository.website_authorized):
+                    repository.website_authorized = want
+                    changed.append("website_authorized")
 
         if changed:
             self._record(
@@ -283,6 +340,15 @@ class CodeRepositoryService:
                     "Demo fixtures can only be replayed for repositories explicitly registered as demo. "
                     "Register a demo repository or configure an isolated sandbox for real scans."
                 )
+        if payload.mode == ScanExecutionMode.WEBSITE_HEALTH:
+            if not repository.website_url:
+                raise UnprocessableError(
+                    "Register an authorized website URL before requesting a website audit."
+                )
+            if not repository.website_authorized:
+                raise UnprocessableError(
+                    "Confirm you are authorized to scan this website before requesting a website audit."
+                )
 
         try:
             job, deduplicated = enqueue_scan(
@@ -293,6 +359,7 @@ class CodeRepositoryService:
                 branch=payload.branch,
                 commit_sha=payload.commit_sha,
                 scanners=payload.scanners,
+                modules=payload.modules,
                 requested_by_id=actor.id,
             )
         except ValueError as exc:
@@ -310,7 +377,11 @@ class CodeRepositoryService:
                     if job.status == ScanJobStatus.QUEUED
                     else f"Scan blocked: {job.blocked_reason}"
                 ),
-                data={"mode": payload.mode, "scanners": job.requested_scanners},
+                data={
+                    "mode": payload.mode,
+                    "scanners": job.requested_scanners,
+                    "audit_modules": payload.modules or [],
+                },
             )
             record_audit(
                 self.db,
@@ -360,15 +431,17 @@ class CodeRepositoryService:
         repository = self.db.get(Repository, job.repository_id)
         requested_by = self.db.get(User, job.requested_by_id) if job.requested_by_id else None
         summary = job.summary or {}
+        executions = list(self.executions.for_job(job.id))
+        progress = self._scan_progress(job, executions)
         return ScanJobDetail(
             **self._scan_summary(job, repository.full_name if repository else "").model_dump(),
             requested_by=ActorRef.of(requested_by),
             executions=[
-                ScanExecutionResponse.model_validate(execution)
-                for execution in self.executions.for_job(job.id)
+                ScanExecutionResponse.model_validate(execution) for execution in executions
             ],
             findings_created=int(summary.get("findings_created") or 0),
             findings_updated=int(summary.get("findings_updated") or 0),
+            **progress,
         )
 
     def cancel_scan(self, actor: User, job_id: uuid.UUID, request=None) -> ScanJobDetail:
@@ -491,8 +564,90 @@ class CodeRepositoryService:
             update={
                 "repository_full_name": repository_full_name,
                 "is_demo": job.execution_mode == ScanExecutionMode.DEMO_FIXTURE,
+                "audit_modules": list((job.summary or {}).get("audit_modules") or []),
             }
         )
+
+    def _scan_progress(self, job: ScanJob, executions: list) -> dict:
+        requested = [str(item) for item in (job.requested_scanners or [])]
+        total = len(requested)
+        status = str(job.status)
+        completed = sum(
+            1 for execution in executions if str(execution.status) in ("succeeded", "failed", "skipped")
+        )
+        blocked_checks: list[ScanBlockedCheck] = []
+        if status == ScanJobStatus.BLOCKED:
+            reason = job.blocked_reason or "blocked"
+            detail = job.error or reason
+            blocked_checks = [
+                ScanBlockedCheck(
+                    scanner=scanner,
+                    status="blocked",
+                    reason=f"{reason}: {detail}"[:300],
+                )
+                for scanner in (requested or ["scan"])
+            ]
+            stage = f"Blocked: {reason}"
+            checks_completed = 0
+        elif status == ScanJobStatus.QUEUED:
+            stage = "Queued — waiting for a scan worker to claim the job"
+            checks_completed = 0
+        elif status == ScanJobStatus.RUNNING:
+            current = next(
+                (
+                    str(execution.scanner)
+                    for execution in executions
+                    if str(execution.status) in ("pending", "running")
+                ),
+                "",
+            )
+            denominator = total or len(executions)
+            stage = f"Running — {completed}/{denominator} checks finished"
+            if current:
+                stage += f" (current: {current})"
+            checks_completed = completed
+        elif status == ScanJobStatus.SUCCEEDED:
+            checks_completed = total or completed
+            stage = f"Completed — {checks_completed} requested check(s) finished"
+            for execution in executions:
+                if str(execution.status) in ("failed", "skipped"):
+                    blocked_checks.append(
+                        ScanBlockedCheck(
+                            scanner=str(execution.scanner),
+                            status=str(execution.status),
+                            reason=str(execution.error or execution.status)[:300],
+                        )
+                    )
+        elif status == ScanJobStatus.FAILED:
+            stage = f"Failed: {(job.error or 'scan failed')[:180]}"
+            checks_completed = completed
+        elif status == ScanJobStatus.CANCELLED:
+            stage = "Cancelled before completion"
+            checks_completed = completed
+        else:
+            stage = status
+            checks_completed = completed
+        return {
+            "stage": stage,
+            "checks_total": total,
+            "checks_completed": checks_completed,
+            "blocked_checks": blocked_checks,
+        }
+
+    def _website_scan_status(
+        self, organization_id: uuid.UUID, repository_id: uuid.UUID
+    ) -> str | None:
+        row = self.db.execute(
+            select(ScanJob.status)
+            .where(
+                ScanJob.organization_id == organization_id,
+                ScanJob.repository_id == repository_id,
+                ScanJob.execution_mode == ScanExecutionMode.WEBSITE_HEALTH,
+            )
+            .order_by(ScanJob.created_at.desc())
+            .limit(1)
+        ).first()
+        return str(row[0]) if row is not None else None
 
     def _validate_scanners(self, scanners: list[str]) -> list[str]:
         if not scanners:

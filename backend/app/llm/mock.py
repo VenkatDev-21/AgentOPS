@@ -3,8 +3,8 @@
 This provider exists so the platform is fully runnable without a paid API key
 and so tests never depend on the network. It does not reason: the payload comes
 from the calling agent, which builds it from evidence already in the database.
-Every surface that shows agent output records ``provider="mock"`` so a reviewer
-can never mistake it for a live model.
+Every surface that shows agent output records ``provider="mock"`` so nobody
+can mistake it for a live model.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ class MockProvider(LLMProvider):
             completion_tokens=estimate_tokens(text),
             latency_ms=1,
             raw={"simulated": True},
+            usage_reported=True,
         )
 
     def complete(

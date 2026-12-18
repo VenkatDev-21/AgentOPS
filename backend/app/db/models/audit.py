@@ -74,6 +74,9 @@ class LLMUsageRecord(Base, UUIDPrimaryKeyMixin):
     total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     estimated_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    # priced | unpriced | zero_usage | usage_unknown. Nullable so pre-existing
+    # rows stay readable; readers classify NULL rows conservatively.
+    usage_status: Mapped[str | None] = mapped_column(String(24))
     success: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     error_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(

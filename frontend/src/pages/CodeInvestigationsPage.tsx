@@ -87,7 +87,7 @@ export function CodeInvestigationsPage({ variant = 'investigations' }: { variant
         description={
           variant === 'investigations'
             ? 'Evidence-backed analyses launched from a finding. Each run records its provider, model and confidence; deterministic runs are labelled as such.'
-            : 'Patch proposals with their validation verdict and approval state. A proposal is never described as a fix until a reviewer approves it and the pull request exists.'
+            : 'Patch proposals with their validation verdict and approval state. A proposal is never described as a fix until an approver approves it and the pull request exists.'
         }
         actions={
           variant === 'investigations' ? (
@@ -184,6 +184,8 @@ export function CodeInvestigationsPage({ variant = 'investigations' }: { variant
                     <Tag>deterministic · {run.provider}</Tag>
                   )}
                   {run.model ? <span className="text-[11px] text-muted">{run.model}</span> : null}
+                  {run.requires_manual_investigation ? <Tag>manual investigation required</Tag> : null}
+                  {run.auto_remediation_safe ? <Tag>auto-remediation safe</Tag> : null}
                   {run.evidence.length > 0 ? (
                     <span className="text-[11px] text-muted">{run.evidence.length} evidence item(s)</span>
                   ) : null}
@@ -274,7 +276,14 @@ export function CodeInvestigationsPage({ variant = 'investigations' }: { variant
                       </td>
                       <td className="px-4 py-2.5 text-xs">
                         {patch.validation_status ? (
-                          <StatusBadge status={patch.validation_status} />
+                          <>
+                            <StatusBadge status={patch.validation_status} />
+                            {patch.validation_blocked ? (
+                              <p className="mt-0.5">
+                                <Tag>tests blocked</Tag>
+                              </p>
+                            ) : null}
+                          </>
                         ) : (
                           <span className="text-muted">not validated</span>
                         )}
@@ -307,7 +316,7 @@ export function CodeInvestigationsPage({ variant = 'investigations' }: { variant
             <EmptyState
               icon={<FileDiff className="h-8 w-8" />}
               title="No fix proposals"
-              description="Patch proposals are created from a finding with a real unified diff. Demo fixtures produce findings but never a fix."
+              description="Patch proposals come from a finding: either a human-authored unified diff or the remediation workflow's Fix Agent using file content supplied by an engineer. Demo fixtures produce findings but never a fix."
               action={
                 <Link to="/code/findings" className="btn-primary">
                   Open findings

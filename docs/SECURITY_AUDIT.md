@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | Password hashing and authentication | **VERIFIED (tests)** | Argon2id via `pwdlib`; login/register/logout/change-password flows covered by `tests/test_auth.py` |
 | JWT validation and session revocation | **VERIFIED (tests)** | JWT requires `exp`, `iat`, `sub`, `jti`, access type; token-version revocation checked in deps/tests |
-| RBAC enforcement | **VERIFIED (tests)** | Admin/engineer/viewer restrictions enforced server-side across operational and code-intelligence routes; frontend RBAC tests cover action visibility |
+| RBAC enforcement | **VERIFIED (tests)** | Admin/engineer (Developer) restrictions enforced server-side across code-intelligence, user, organization and audit routes; frontend RBAC tests cover action visibility |
 | Organization isolation | **VERIFIED (tests)** | Cross-tenant access denied (404-style); multi-org/invite tests pass |
 | Login rate limiting and lockout | **VERIFIED (tests)** | Dual-key login windows, in-process or Redis backend tested; account lockout behavior tested |
 | Webhook authentication | **FIXED AND TESTED (local)** | HMAC-SHA256 over raw body with constant-time comparison; now verified **before** JSON parsing or DB access. Missing secret fails closed with 503; bad signature returns 401 |

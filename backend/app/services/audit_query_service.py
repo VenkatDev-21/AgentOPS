@@ -15,6 +15,13 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import PermissionDeniedError
 from app.db.models.identity import User
+from app.llm.client import (
+    PRICING_STATUS_PRICED,
+    PRICING_STATUS_UNPRICED,
+    PRICING_STATUS_USAGE_UNKNOWN,
+    PRICING_STATUS_ZERO_USAGE,
+    persisted_usage_status,
+)
 from app.repositories.audit import AuditRepository, UsageRepository
 from app.schemas.audit import (
     AgentUsageBreakdown,
@@ -105,8 +112,44 @@ class AuditQueryService:
         self._assert_auditor(actor)
         totals = self.usage.summary(actor.organization_id)
         breakdown = self.usage.by_agent(actor.organization_id)
+        statuses = (
+            PRICING_STATUS_PRICED,
+            PRICING_STATUS_UNPRICED,
+            PRICING_STATUS_ZERO_USAGE,
+            PRICING_STATUS_USAGE_UNKNOWN,
+        )
+        totals_by_status = dict.fromkeys(statuses, 0)
+        by_agent: dict[str, dict[str, int]] = {}
+        for group in self.usage.status_groups(actor.organization_id):
+            status = persisted_usage_status(
+                group["model"],
+                1 if group["has_tokens"] else 0,
+                0,
+                group["usage_status"],
+            )
+            key = group["agent_name"] or "unknown"
+            agent_counts = by_agent.setdefault(key, dict.fromkeys(statuses, 0))
+            agent_counts[status] += group["count"]
+            totals_by_status[status] += group["count"]
+        for row in breakdown:
+            agent_counts = by_agent.get(row["agent_name"], dict.fromkeys(statuses, 0))
+            row["priced_calls"] = agent_counts[PRICING_STATUS_PRICED]
+            row["unpriced_calls"] = agent_counts[PRICING_STATUS_UNPRICED]
+            row["zero_usage_calls"] = agent_counts[PRICING_STATUS_ZERO_USAGE]
+            row["usage_unknown_calls"] = agent_counts[PRICING_STATUS_USAGE_UNKNOWN]
+            row["cost_complete"] = (
+                row["unpriced_calls"] == 0 and row["usage_unknown_calls"] == 0
+            )
         return UsageSummary(
             **totals,
+            unpriced_calls=totals_by_status[PRICING_STATUS_UNPRICED],
+            priced_calls=totals_by_status[PRICING_STATUS_PRICED],
+            zero_usage_calls=totals_by_status[PRICING_STATUS_ZERO_USAGE],
+            usage_unknown_calls=totals_by_status[PRICING_STATUS_USAGE_UNKNOWN],
+            cost_complete=(
+                totals_by_status[PRICING_STATUS_UNPRICED] == 0
+                and totals_by_status[PRICING_STATUS_USAGE_UNKNOWN] == 0
+            ),
             by_agent=[AgentUsageBreakdown(**row) for row in breakdown],
         )
 

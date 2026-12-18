@@ -32,22 +32,30 @@ def _is_public_ip(value: str) -> bool:
     )
 
 
-def validate_outbound_url(url: str, allowlist: list[str]) -> str:
-    """Validate and normalise a URL, raising ``UnprocessableError`` if unsafe."""
+def validate_outbound_url(
+    url: str, allowlist: list[str], *, label: str | None = None
+) -> str:
+    """Validate and normalise a URL, raising ``UnprocessableError`` if unsafe.
+
+    ``label`` customises the user-facing wording (for example "Website scan");
+    when omitted the original health-check wording is preserved verbatim.
+    """
     candidate = (url or "").strip()
+    prefix = label or "Health check"
+    plural = prefix if label else "Health checks"
     if not candidate:
-        raise UnprocessableError("A health check URL is required.")
+        raise UnprocessableError(f"A {prefix.lower() if label else 'health check'} URL is required.")
 
     parts = urlsplit(candidate)
     if parts.scheme not in {"http", "https"}:
-        raise UnprocessableError("Health check URLs must use http or https.")
+        raise UnprocessableError(f"{prefix} URLs must use http or https.")
     if parts.username or parts.password:
-        raise UnprocessableError("Health check URLs must not contain credentials.")
+        raise UnprocessableError(f"{prefix} URLs must not contain credentials.")
     host = parts.hostname
     if not host:
-        raise UnprocessableError("Health check URL is missing a hostname.")
+        raise UnprocessableError(f"{prefix} URL is missing a hostname.")
     if parts.port is not None and not (1 <= parts.port <= 65535):
-        raise UnprocessableError("Health check URL has an invalid port.")
+        raise UnprocessableError(f"{prefix} URL has an invalid port.")
 
     normalised_host = host.lower().strip(".")
     host_allowlisted = normalised_host in {entry.lower() for entry in allowlist}
@@ -68,7 +76,7 @@ def validate_outbound_url(url: str, allowlist: list[str]) -> str:
                 raise UnprocessableError("Health check URL resolved to an invalid address.") from exc
             if not public:
                 raise UnprocessableError(
-                    "Health checks may not target private, loopback or link-local addresses "
+                    f"{plural} may not target private, loopback or link-local addresses "
                     "unless the host is allow-listed."
                 )
 

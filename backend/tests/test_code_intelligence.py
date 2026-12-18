@@ -149,27 +149,23 @@ def test_sandbox_scan_without_runner_is_blocked(client, demo_accounts):
     assert job["blocked_reason"] == "sandbox_not_configured"
 
 
-def test_viewer_is_read_only(client, demo_accounts):
+def test_unauthenticated_requests_are_rejected(client, demo_accounts):
     admin = _headers(client, demo_accounts, "admin")
     repository = _create_demo_repository(client, admin)
-    viewer = _headers(client, demo_accounts, "viewer")
 
-    listing = client.get("/api/v1/code/findings", headers=viewer)
-    assert listing.status_code == 200
+    assert client.get("/api/v1/code/findings").status_code == 401
 
     trigger = client.post(
         f"/api/v1/code/repositories/{repository['id']}/scans",
         json={"mode": "demo_fixture"},
-        headers=viewer,
     )
-    assert trigger.status_code == 403
+    assert trigger.status_code == 401
 
     create = client.post(
         "/api/v1/code/repositories",
         json={"full_name": "acme/other", "language": "python"},
-        headers=viewer,
     )
-    assert create.status_code == 403
+    assert create.status_code == 401
 
 
 def _other_org_headers(db) -> dict[str, str]:
@@ -210,7 +206,7 @@ def test_cross_organization_access_is_not_found(client, demo_accounts, db):
     assert client.get("/api/v1/code/summary", headers=stranger).json()["repositories"] == 0
 
 
-def test_patch_requires_second_reviewer_and_records_blocked_pr(client, demo_accounts, db):
+def test_patch_requires_second_approver_and_records_blocked_pr(client, demo_accounts, db):
     engineer = _headers(client, demo_accounts, "engineer")
     admin = _headers(client, demo_accounts, "admin")
     _, finding = _scanned_finding(client, demo_accounts)
@@ -235,12 +231,12 @@ def test_patch_requires_second_reviewer_and_records_blocked_pr(client, demo_acco
         for check in patch["validations"][0]["checks"]
     )
 
-    self_review = client.post(
+    self_approval = client.post(
         f"/api/v1/code/patches/{patch['id']}/decision",
         json={"decision": "approved", "acknowledge_tests_not_run": True},
         headers=engineer,
     )
-    assert self_review.status_code == 403, self_review.text
+    assert self_approval.status_code == 403, self_approval.text
 
     no_ack = client.post(
         f"/api/v1/code/patches/{patch['id']}/decision",
@@ -462,13 +458,14 @@ def test_github_status_reports_missing_credentials(client, demo_accounts):
 
 
 def test_capabilities_and_settings_are_honest(client, demo_accounts):
-    viewer = _headers(client, demo_accounts, "viewer")
-    capabilities = client.get("/api/v1/code/capabilities", headers=viewer).json()
+    engineer = _headers(client, demo_accounts, "engineer")
+    capabilities = client.get("/api/v1/code/capabilities", headers=engineer).json()
     assert capabilities["sandbox_execution"] is False
     assert capabilities["github_configured"] is False
     assert capabilities["demo_scans"] is True
 
-    assert client.get("/api/v1/code/settings", headers=viewer).status_code == 403
+    # Settings are connection/policy configuration and stay admin-only.
+    assert client.get("/api/v1/code/settings", headers=engineer).status_code == 403
     settings_payload = client.get(
         "/api/v1/code/settings", headers=_headers(client, demo_accounts, "admin")
     ).json()

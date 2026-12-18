@@ -22,7 +22,25 @@ Role = Literal["system", "user", "assistant"]
 
 
 class LLMError(RuntimeError):
-    """Raised when a provider fails after all retries."""
+    """Raised when a provider fails after all retries.
+
+    ``usage_reported`` is true only when the provider itself returned token
+    metadata. A timeout or network error leaves it false, which downstream
+    accounting records as ``usage_unknown`` instead of confirmed zero usage.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        usage_reported: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.prompt_tokens = max(int(prompt_tokens), 0)
+        self.completion_tokens = max(int(completion_tokens), 0)
+        self.usage_reported = bool(usage_reported)
 
 
 class LLMConfigurationError(LLMError):
@@ -47,6 +65,9 @@ class LLMResponse:
     completion_tokens: int = 0
     latency_ms: int = 0
     raw: dict[str, Any] = field(default_factory=dict)
+    # False unless the provider explicitly returned usage metadata. Defaulting
+    # to False keeps unknown usage from being mistaken for confirmed zero.
+    usage_reported: bool = False
 
     @property
     def total_tokens(self) -> int:
@@ -96,6 +117,9 @@ class LLMProvider(ABC):
     ) -> LLMResponse:
         """Call the provider with bounded retries and exponential backoff."""
         last_error: Exception | None = None
+        accumulated_prompt = 0
+        accumulated_completion = 0
+        unreported_failure = False
         for attempt in range(self.max_retries + 1):
             started = time.perf_counter()
             try:
@@ -107,14 +131,33 @@ class LLMProvider(ABC):
                 )
                 if response.latency_ms == 0:
                     response.latency_ms = int((time.perf_counter() - started) * 1000)
+                # A failed attempt may still have consumed tokens the provider
+                # reported. Carry them forward, and mark the aggregate unknown
+                # when any attempt had no usage metadata.
+                response.prompt_tokens += accumulated_prompt
+                response.completion_tokens += accumulated_completion
+                if unreported_failure:
+                    response.usage_reported = False
                 return response
             except LLMConfigurationError:
                 raise
             except LLMError as exc:
                 last_error = exc
+                if getattr(exc, "usage_reported", False):
+                    accumulated_prompt += max(int(getattr(exc, "prompt_tokens", 0) or 0), 0)
+                    accumulated_completion += max(
+                        int(getattr(exc, "completion_tokens", 0) or 0), 0
+                    )
+                else:
+                    unreported_failure = True
             if attempt < self.max_retries:
                 time.sleep(0.5 * (2**attempt))
-        raise LLMError(f"{self.name} failed after {self.max_retries + 1} attempts: {last_error}")
+        raise LLMError(
+            f"{self.name} failed after {self.max_retries + 1} attempts: {last_error}",
+            prompt_tokens=accumulated_prompt,
+            completion_tokens=accumulated_completion,
+            usage_reported=not unreported_failure,
+        )
 
 
 def parse_json_object(text: str) -> dict[str, Any]:

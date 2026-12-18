@@ -2,8 +2,8 @@
 
 Every route authenticates, applies organization scoping in the service layer,
 and never reports a capability the deployment does not have. Read routes are
-open to viewers; mutations require an engineer; connection and policy changes
-require an administrator.
+open to authenticated organization members; mutations require a developer;
+connection and policy changes require an administrator.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ from app.db.models.identity import User
 from app.scanners.demo_fixtures import DEMO_BUNDLES
 from app.scanners.registry import registry
 from app.schemas.code_intelligence import (
+    AuditModule,
+    AuditReportResponse,
     CodeArtifactResponse,
     CodeAuditEventResponse,
     CodeCapabilities,
@@ -36,12 +38,15 @@ from app.schemas.code_intelligence import (
     CodeInvestigationSummary,
     CodeSummary,
     CodeTrendResponse,
+    DeveloperPromptResponse,
     FindingBulkUpdate,
     FindingCommentCreate,
     FindingCommentResponse,
     FindingDetail,
     FindingSummary,
     FindingUpdate,
+    FixProposalRequest,
+    GithubConnectionTestResponse,
     GithubDiscoveryResponse,
     GithubInstallationResponse,
     GithubInstallRequest,
@@ -62,12 +67,20 @@ from app.schemas.code_intelligence import (
     ScanJobSummary,
     ScanRequest,
     ScanTriggerResponse,
+    SourceVerificationCreate,
+    SourceVerificationResponse,
+    WebsiteTestRequest,
+    WebsiteTestResponse,
 )
 from app.schemas.common import Page
+from app.services import audit_modules
 from app.services.artifact_service import ArtifactStore
+from app.services.audit_report_service import AuditReportService
 from app.services.code_capabilities import capabilities
 from app.services.code_finding_service import CodeFindingService
 from app.services.code_repository_service import CodeRepositoryService
+from app.services.connection_service import test_website
+from app.services.developer_assistant import DeveloperAssistantService
 from app.services.github_service import (
     GithubService,
     decode_install_state,
@@ -95,6 +108,25 @@ def code_trend(
 @router.get("/capabilities", response_model=CodeCapabilities, summary="What this deployment supports")
 def code_capabilities(user: CurrentUser) -> CodeCapabilities:
     return capabilities()
+
+
+@router.get(
+    "/audit-modules",
+    response_model=list[AuditModule],
+    summary="Audit scope modules with honest check availability",
+)
+def list_audit_modules(user: CurrentUser) -> list[AuditModule]:
+    return audit_modules.catalog()
+
+
+@router.post(
+    "/website-test",
+    response_model=WebsiteTestResponse,
+    summary="Validate a website target before registering it",
+)
+def website_connection_test(payload: WebsiteTestRequest, user: AdminUser) -> WebsiteTestResponse:
+    del user  # authorization enforced; the validation itself performs no network I/O
+    return test_website(payload)
 
 
 @router.get("/scanners", summary="Scanner catalog with honest availability")
@@ -342,6 +374,8 @@ def list_findings(
     severity: Annotated[list[str] | None, Query()] = None,
     finding_status: Annotated[list[str] | None, Query(alias="status")] = None,
     scanner: Annotated[list[str] | None, Query()] = None,
+    category: Annotated[list[str] | None, Query()] = None,
+    layer: Annotated[list[str] | None, Query()] = None,
     kind: Annotated[list[str] | None, Query()] = None,
     assigned_to_id: uuid.UUID | None = None,
     open_only: bool = False,
@@ -356,6 +390,8 @@ def list_findings(
         severity=severity,
         status=finding_status,
         scanner=scanner,
+        category=category,
+        layer=layer,
         kind=kind,
         assigned_to_id=assigned_to_id,
         open_only=open_only,
@@ -420,6 +456,46 @@ def investigate_finding(
 
 
 @router.post(
+    "/findings/{finding_id}/source-verification",
+    response_model=SourceVerificationResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Record a human-verified source location for a finding",
+)
+def record_source_verification(
+    finding_id: uuid.UUID,
+    payload: SourceVerificationCreate,
+    request: Request,
+    user: OperatorUser,
+    db: DbSession,
+) -> SourceVerificationResponse:
+    return CodeFindingService(db).record_source_verification(user, finding_id, payload, request)
+
+
+@router.post(
+    "/findings/{finding_id}/developer-prompt",
+    response_model=DeveloperPromptResponse,
+    summary="Generate a deterministic developer fix prompt",
+)
+def developer_prompt(
+    finding_id: uuid.UUID, user: CurrentUser, db: DbSession
+) -> DeveloperPromptResponse:
+    return DeveloperAssistantService(db).generate(user, finding_id)
+
+
+@router.get(
+    "/reports/audit",
+    response_model=AuditReportResponse,
+    summary="Generate the final audit report",
+)
+def audit_report(
+    user: CurrentUser,
+    db: DbSession,
+    repository_id: uuid.UUID | None = None,
+) -> AuditReportResponse:
+    return AuditReportService(db).build(user, repository_id)
+
+
+@router.post(
     "/findings/{finding_id}/patches",
     response_model=PatchDetail,
     status_code=status.HTTP_201_CREATED,
@@ -433,6 +509,22 @@ def create_patch(
     db: DbSession,
 ) -> PatchDetail:
     return CodeFindingService(db).create_patch(user, finding_id, payload, request)
+
+
+@router.post(
+    "/findings/{finding_id}/fix-proposals",
+    response_model=PatchDetail,
+    status_code=status.HTTP_201_CREATED,
+    summary="Run the remediation workflow and propose a safe fix",
+)
+def generate_fix_proposal(
+    finding_id: uuid.UUID,
+    payload: FixProposalRequest,
+    request: Request,
+    user: OperatorUser,
+    db: DbSession,
+) -> PatchDetail:
+    return CodeFindingService(db).generate_fix_proposal(user, finding_id, payload, request)
 
 
 # ------------------------------------------------------------------ investigations
@@ -604,6 +696,19 @@ def connect_installation(
 ) -> GithubInstallationResponse:
     installation = GithubService(db).connect_installation(user, payload.installation_id, request)
     return GithubInstallationResponse.model_validate(installation)
+
+
+@router.post(
+    "/github/installations/{installation_id}/test",
+    response_model=GithubConnectionTestResponse,
+    summary="Test a GitHub installation connection",
+)
+def test_installation(
+    installation_id: int, user: AdminUser, db: DbSession
+) -> GithubConnectionTestResponse:
+    return GithubConnectionTestResponse.model_validate(
+        GithubService(db).test_installation(user, installation_id)
+    )
 
 
 @router.delete(

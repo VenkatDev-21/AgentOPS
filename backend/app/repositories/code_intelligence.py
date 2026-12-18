@@ -36,6 +36,7 @@ from app.db.models.enums import (
     ScanJobStatus,
 )
 from app.repositories.base import BaseRepository
+from app.services.audit_taxonomy import layer_sql_condition
 
 
 class RepositoryRepository(BaseRepository[Repository]):
@@ -302,6 +303,8 @@ class FindingRepository(BaseRepository[Finding]):
         status: list[str] | None = None,
         scanner: list[str] | None = None,
         kind: list[str] | None = None,
+        category: list[str] | None = None,
+        layer: list[str] | None = None,
         assigned_to_id: uuid.UUID | None = None,
         open_only: bool = False,
         sort: str = "newest",
@@ -330,6 +333,11 @@ class FindingRepository(BaseRepository[Finding]):
             stmt = stmt.where(Finding.scanner.in_(scanner))
         if kind:
             stmt = stmt.where(Finding.kind.in_(kind))
+        if category:
+            stmt = stmt.where(Finding.category.in_(category))
+        if layer:
+            conditions = [layer_sql_condition(item, Finding) for item in layer]
+            stmt = stmt.where(or_(*conditions))
         if assigned_to_id:
             stmt = stmt.where(Finding.assigned_to_id == assigned_to_id)
 

@@ -45,7 +45,7 @@ class RegisterRequest(BaseModel):
 class CreateUserRequest(RegisterRequest):
     """Admin-side account creation: same rules as self-registration plus a role."""
 
-    role: str = Field(default="engineer", pattern="^(admin|engineer|viewer)$")
+    role: str = Field(default="engineer", pattern="^(admin|engineer)$")
 
 
 class LoginRequest(BaseModel):
@@ -99,7 +99,7 @@ class ProvisionedOrganizationResponse(BaseModel):
 
 class InviteCreate(BaseModel):
     email: EmailStr
-    role: str = Field(pattern="^(admin|engineer|viewer)$")
+    role: str = Field(pattern="^(admin|engineer)$")
 
     @field_validator("email")
     @classmethod
@@ -179,7 +179,7 @@ class ChangePasswordRequest(BaseModel):
 
 
 class UpdateRoleRequest(BaseModel):
-    role: str = Field(pattern="^(admin|engineer|viewer)$")
+    role: str = Field(pattern="^(admin|engineer)$")
 
 
 class SetActiveRequest(BaseModel):

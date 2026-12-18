@@ -91,4 +91,52 @@ describe('request layer', () => {
     expect((init.headers as Record<string, string>)['Content-Type']).toBe('application/json');
     expect(String(init.body)).toBe('{"mode":"demo_fixture"}');
   });
+
+  it('calls every GitHub connection endpoint with the expected verb and payload', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(200, {})));
+
+    await api.code.github.status();
+    await api.code.github.installations();
+    await api.code.github.connect(4242);
+    await api.code.github.disconnect(4242);
+    await api.code.github.discover(4242);
+    await api.code.github.sync(4242, [101, 102]);
+    await api.code.github.sync(4242);
+
+    const calls = fetchMock.mock.calls.map(([url, init]) => ({
+      url: String(url),
+      method: (init as RequestInit | undefined)?.method ?? 'GET',
+      body: (init as RequestInit | undefined)?.body,
+    }));
+
+    expect(calls).toEqual([
+      { url: expect.stringContaining('/code/github/status'), method: 'GET', body: undefined },
+      { url: expect.stringContaining('/code/github/installations'), method: 'GET', body: undefined },
+      {
+        url: expect.stringContaining('/code/github/installations'),
+        method: 'POST',
+        body: '{"installation_id":4242}',
+      },
+      {
+        url: expect.stringContaining('/code/github/installations/4242'),
+        method: 'DELETE',
+        body: undefined,
+      },
+      {
+        url: expect.stringContaining('/code/github/installations/4242/repositories'),
+        method: 'GET',
+        body: undefined,
+      },
+      {
+        url: expect.stringContaining('/code/github/installations/4242/sync'),
+        method: 'POST',
+        body: '{"github_repo_ids":[101,102]}',
+      },
+      {
+        url: expect.stringContaining('/code/github/installations/4242/sync'),
+        method: 'POST',
+        body: '{"github_repo_ids":null}',
+      },
+    ]);
+  });
 });

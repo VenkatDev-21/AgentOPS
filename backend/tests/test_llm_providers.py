@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import httpx
@@ -16,16 +17,57 @@ import openai
 import pytest
 from sqlalchemy import select
 
-from app.agents.base import Agent
 from app.core.config import Settings, settings
 from app.core.redaction import redact
 from app.db.models.audit import LLMUsageRecord
 from app.llm.base import LLMConfigurationError, LLMError, Message, parse_json_object
-from app.llm.client import LLMClient, estimate_cost
+from app.llm.client import (
+    PRICING_LAST_VERIFIED,
+    PRICING_SOURCE_URL,
+    PRICING_STATUS_PRICED,
+    PRICING_STATUS_UNPRICED,
+    PRICING_STATUS_USAGE_UNKNOWN,
+    PRICING_STATUS_ZERO_USAGE,
+    LLMClient,
+    build_user_prompt,
+    estimate_cost,
+    is_model_priced,
+    normalize_model_name,
+    persisted_usage_status,
+    price_per_million,
+    rollup_pricing_status,
+    status_cost_complete,
+    usage_pricing_status,
+)
 from app.llm.factory import get_provider, provider_status, reset_provider_cache
 from app.llm.mock import MockProvider
 from app.llm.openai_provider import OpenAIProvider
 from tests.conftest import auth_header, login
+
+
+class Agent:
+    """Minimal deterministic-fallback wrapper mirroring the retired agent base.
+
+    Runtime ``LLMError`` degrades to the supplied mock payload; configuration
+    errors always propagate.
+    """
+
+    name = "test-agent"
+
+    def ask(self, ctx, *, instruction, sections, mock_payload):
+        try:
+            payload = ctx.llm.structured(
+                task=self.name,
+                user=build_user_prompt(instruction=instruction, sections=sections),
+                mock_payload=mock_payload,
+                agent=self.name,
+            )
+        except LLMConfigurationError:
+            raise
+        except LLMError:
+            return dict(mock_payload), True
+        return {**mock_payload, **payload}, False
+
 
 # --------------------------------------------------------------------------- stubs
 
@@ -37,6 +79,9 @@ class _FakeUsage:
         self.total_tokens = input_tokens + output_tokens
 
 
+_DEFAULT_USAGE: object = object()
+
+
 class _FakeResponse:
     def __init__(
         self,
@@ -44,14 +89,16 @@ class _FakeResponse:
         *,
         status: str = "completed",
         model: str = "gpt-4.1-mini",
-        usage: _FakeUsage | None = None,
+        usage: _FakeUsage | None | object = _DEFAULT_USAGE,
         error: object | None = None,
         incomplete_reason: str | None = None,
     ) -> None:
         self.output_text = text
         self.status = status
         self.model = model
-        self.usage = usage if usage is not None else _FakeUsage()
+        # ``usage=None`` models a provider response with no usage metadata;
+        # omitting it keeps the default reported usage for older tests.
+        self.usage = _FakeUsage() if usage is _DEFAULT_USAGE else usage
         self.id = f"resp_{uuid.uuid4().hex[:12]}"
         self.error = error
         self.incomplete_details = (
@@ -313,6 +360,7 @@ def test_structured_call_validates_json_and_records_usage(db):
     assert record.success is True
     assert record.estimated_cost_usd == estimate_cost("gpt-4.1-mini", 400, 60)
     assert record.estimated_cost_usd > 0
+    assert record.usage_status == PRICING_STATUS_PRICED
 
 
 def test_failed_call_is_recorded_without_leaking_the_key(db):
@@ -336,7 +384,287 @@ def test_failed_call_is_recorded_without_leaking_the_key(db):
 def test_estimate_cost_knows_openai_and_refuses_to_guess():
     assert estimate_cost("gpt-4.1-mini", 1_000_000, 0) == 0.4
     assert estimate_cost("gpt-4.1-mini", 0, 1_000_000) == 1.6
-    assert estimate_cost("unlisted-model", 1_000_000, 1_000_000) == 0.0
+    assert estimate_cost("unlisted-model", 1_000_000, 1_000_000) is None
+
+
+def test_estimate_cost_uses_official_dated_gemini_pricing():
+    assert PRICING_SOURCE_URL == "https://ai.google.dev/gemini-api/docs/pricing"
+    assert PRICING_LAST_VERIFIED == date(2026, 12, 15)
+    assert price_per_million("gemini-3.8-flash", at=date(2026, 12, 15)) == (0.75, 3.75)
+    assert price_per_million("gemini-3.8-flash", at=date(2027, 1, 1)) == (1.50, 7.50)
+    assert estimate_cost("gemini-3.8-flash", 1_000_000, 0, at=date(2026, 12, 31)) == 0.75
+    assert estimate_cost("gemini-3.8-flash", 0, 1_000_000, at=date(2026, 12, 31)) == 3.75
+    assert estimate_cost("gemini-3.8-flash", 1_000_000, 1_000_000, at=date(2027, 1, 1)) == 9.0
+    # UTC date decides the applicable tier for aware datetimes.
+    before = datetime(2026, 12, 31, 23, 59, tzinfo=UTC)
+    after = datetime(2027, 1, 1, 0, 0, tzinfo=UTC)
+    assert estimate_cost("gemini-3.8-flash", 0, 1_000_000, at=before) == 3.75
+    assert estimate_cost("gemini-3.8-flash", 0, 1_000_000, at=after) == 7.5
+
+
+def test_model_name_aliases_and_unpriced_variants_are_handled_explicitly():
+    assert normalize_model_name(" models/gemini-3.8-flash ") == "gemini-3.8-flash"
+    assert is_model_priced("models/gemini-3.8-flash") is True
+    assert is_model_priced("gemini-3.8-flash") is True
+    # Snapshot/version suffixes and case changes are not guessed.
+    assert is_model_priced("gemini-3.8-flash-001") is False
+    assert is_model_priced("gemini-3.8-flash-preview") is False
+    assert is_model_priced("GEMINI-3.8-FLASH") is False
+    assert estimate_cost("gemini-3.8-flash-001", 1_000_000, 0) is None
+    # The offline mock is explicitly zero-priced, not unpriced.
+    assert is_model_priced("offline-simulation") is True
+    assert estimate_cost("offline-simulation", 1000, 100) == 0.0
+    assert usage_pricing_status("offline-simulation", 1000, 100) == PRICING_STATUS_PRICED
+
+
+def test_usage_pricing_status_distinguishes_zero_usage_and_unknown_models():
+    assert usage_pricing_status("unlisted-model", 0, 0) == PRICING_STATUS_ZERO_USAGE
+    assert usage_pricing_status("gemini-3.8-flash", 0, 0) == PRICING_STATUS_ZERO_USAGE
+    assert usage_pricing_status("unlisted-model", 100, 20) == PRICING_STATUS_UNPRICED
+    assert usage_pricing_status("gemini-3.8-flash", 100, 20) == PRICING_STATUS_PRICED
+    # A call whose provider never returned usage metadata is unknown, even
+    # when the numeric token fields are zero.
+    assert usage_pricing_status("gemini-3.8-flash", 0, 0, usage_reported=False) == (
+        PRICING_STATUS_USAGE_UNKNOWN
+    )
+    assert usage_pricing_status("unlisted-model", 100, 20, usage_reported=False) == (
+        PRICING_STATUS_USAGE_UNKNOWN
+    )
+
+
+def test_persisted_status_handles_legacy_rows_and_rollups():
+    # Legacy rows predate persisted status: nonzero tokens are classifiable,
+    # zero-token legacy rows are unknown rather than confirmed zero.
+    assert persisted_usage_status("gemini-3.8-flash", 10, 0, None) == PRICING_STATUS_PRICED
+    assert persisted_usage_status("unlisted-model", 10, 0, None) == PRICING_STATUS_UNPRICED
+    assert persisted_usage_status("gemini-3.8-flash", 0, 0, None) == PRICING_STATUS_USAGE_UNKNOWN
+    assert persisted_usage_status("gemini-3.8-flash", 0, 0, "zero_usage") == (
+        PRICING_STATUS_ZERO_USAGE
+    )
+    assert persisted_usage_status("gemini-3.8-flash", 0, 0, "not-a-status") == (
+        PRICING_STATUS_USAGE_UNKNOWN
+    )
+    # Conservative precedence: unknown > unpriced > priced > zero.
+    assert rollup_pricing_status(
+        {"priced": 2, "unpriced": 1, "zero_usage": 1, "usage_unknown": 0}
+    ) == PRICING_STATUS_UNPRICED
+    assert rollup_pricing_status(
+        {"priced": 2, "unpriced": 0, "zero_usage": 1, "usage_unknown": 1}
+    ) == PRICING_STATUS_USAGE_UNKNOWN
+    assert rollup_pricing_status(
+        {"priced": 1, "unpriced": 0, "zero_usage": 1, "usage_unknown": 0}
+    ) == PRICING_STATUS_PRICED
+    assert rollup_pricing_status(
+        {"priced": 0, "unpriced": 0, "zero_usage": 1, "usage_unknown": 0}
+    ) == PRICING_STATUS_ZERO_USAGE
+    assert status_cost_complete(
+        {"priced": 1, "unpriced": 0, "zero_usage": 1, "usage_unknown": 0}
+    ) is True
+    assert status_cost_complete(
+        {"priced": 1, "unpriced": 1, "zero_usage": 0, "usage_unknown": 0}
+    ) is False
+    assert status_cost_complete(
+        {"priced": 1, "unpriced": 0, "zero_usage": 0, "usage_unknown": 1}
+    ) is False
+
+
+def test_unknown_model_usage_is_recorded_as_unpriced_not_free(db):
+    fake = _FakeResponse(
+        text='{"root_cause": "pool exhaustion", "confidence": 0.8}',
+        usage=_FakeUsage(input_tokens=1000, output_tokens=100),
+    )
+    provider, _ = _provider(fake, model="unlisted-model")
+    client = LLMClient(db, organization_id=None, agent_name="root_cause", provider=provider)
+
+    client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.model == "unlisted-model"
+    assert record.total_tokens == 1100
+    # Numeric column stays backward-compatible (0.0) while status is explicit.
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_UNPRICED
+    assert estimate_cost(record.model, record.prompt_tokens, record.completion_tokens) is None
+    assert usage_pricing_status(
+        record.model, record.prompt_tokens, record.completion_tokens
+    ) == PRICING_STATUS_UNPRICED
+
+
+def test_failed_json_parse_retains_reported_usage_and_cost(db):
+    fake = _FakeResponse(text="this is not json", usage=_FakeUsage(input_tokens=400, output_tokens=60))
+    provider, _ = _provider(fake, max_retries=0)
+    client = LLMClient(db, organization_id=None, agent_name="root_cause", provider=provider)
+
+    with pytest.raises(LLMError, match="JSON"):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (400, 60, 460)
+    assert record.estimated_cost_usd == estimate_cost("gpt-4.1-mini", 400, 60)
+    assert record.estimated_cost_usd is not None and record.estimated_cost_usd > 0
+    assert record.usage_status == PRICING_STATUS_PRICED
+    assert usage_pricing_status(record.model, record.prompt_tokens, record.completion_tokens) == (
+        PRICING_STATUS_PRICED
+    )
+
+
+def test_explicit_zero_token_response_records_zero_usage(db):
+    fake = _FakeResponse(usage=_FakeUsage(input_tokens=0, output_tokens=0))
+    provider, _ = _provider(fake)
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=provider)
+
+    client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (0, 0, 0)
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_ZERO_USAGE
+    assert persisted_usage_status(
+        record.model, record.prompt_tokens, record.completion_tokens, record.usage_status
+    ) == PRICING_STATUS_ZERO_USAGE
+
+
+def test_missing_usage_metadata_on_success_is_usage_unknown_not_zero(db):
+    fake = _FakeResponse(usage=None)
+    provider, _ = _provider(fake)
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=provider)
+
+    client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is True
+    assert record.total_tokens == 0
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_USAGE_UNKNOWN
+
+
+def test_timeout_failure_records_usage_unknown_not_zero_usage(db):
+    provider, _ = _provider(openai.APITimeoutError(request=_request()), max_retries=0)
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=provider)
+
+    with pytest.raises(LLMError, match="timed out"):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert "timed out" in (record.error_message or "")
+    assert record.total_tokens == 0
+    # Numeric cost stays 0.0 for backward compatibility, but the persisted
+    # status proves it is unknown usage rather than a confirmed zero.
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_USAGE_UNKNOWN
+    assert persisted_usage_status(
+        record.model, record.prompt_tokens, record.completion_tokens, record.usage_status
+    ) == PRICING_STATUS_USAGE_UNKNOWN
+
+
+def test_network_failure_records_usage_unknown_not_zero_usage(db):
+    provider, _ = _provider(openai.APIConnectionError(request=_request()), max_retries=0)
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=provider)
+
+    with pytest.raises(LLMError, match="Could not reach"):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert record.total_tokens == 0
+    assert record.estimated_cost_usd == 0.0
+    assert record.usage_status == PRICING_STATUS_USAGE_UNKNOWN
+
+
+def test_failed_response_with_usage_metadata_preserves_priced_usage(db):
+    failed = _FakeResponse(
+        text="",
+        status="incomplete",
+        incomplete_reason="max_output_tokens",
+        usage=_FakeUsage(input_tokens=300, output_tokens=40),
+    )
+    provider, _ = _provider(failed, max_retries=0)
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=provider)
+
+    with pytest.raises(LLMError, match="max_output_tokens"):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (300, 40, 340)
+    assert record.estimated_cost_usd == estimate_cost("gpt-4.1-mini", 300, 40)
+    assert record.usage_status == PRICING_STATUS_PRICED
+
+
+def test_retry_accumulates_usage_from_failed_responses(monkeypatch, db):
+    monkeypatch.setattr("app.llm.base.time.sleep", lambda *_: None)
+    failed = _FakeResponse(
+        text="",
+        status="incomplete",
+        incomplete_reason="max_output_tokens",
+        usage=_FakeUsage(input_tokens=300, output_tokens=40),
+    )
+    provider, stub = _provider(failed, max_retries=1)
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=provider)
+
+    with pytest.raises(LLMError):
+        client.structured(task="unit-test", user="analyse", mock_payload={})
+
+    assert len(stub.responses.calls) == 2
+    record = db.execute(select(LLMUsageRecord)).scalars().one()
+    assert record.success is False
+    assert (record.prompt_tokens, record.completion_tokens, record.total_tokens) == (600, 80, 680)
+    assert record.estimated_cost_usd == estimate_cost("gpt-4.1-mini", 600, 80)
+    assert record.usage_status == PRICING_STATUS_PRICED
+
+
+def test_multiple_calls_with_mixed_accounting_states(db):
+    provider, _ = _provider(
+        _FakeResponse(usage=_FakeUsage(input_tokens=100, output_tokens=10)),
+        _FakeResponse(usage=_FakeUsage(input_tokens=0, output_tokens=0)),
+        _FakeResponse(usage=_FakeUsage(input_tokens=50, output_tokens=5)),
+        openai.APITimeoutError(request=_request()),
+        max_retries=0,
+    )
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=provider)
+
+    client.structured(task="priced", user="analyse", mock_payload={})
+    client.structured(task="zero", user="analyse", mock_payload={})
+    provider.model = "unlisted-model"
+    client.structured(task="unpriced", user="analyse", mock_payload={})
+    with pytest.raises(LLMError, match="timed out"):
+        client.structured(task="unknown", user="analyse", mock_payload={})
+
+    records = {record.operation: record for record in db.execute(select(LLMUsageRecord)).scalars()}
+    assert records["priced"].usage_status == PRICING_STATUS_PRICED
+    assert records["zero"].usage_status == PRICING_STATUS_ZERO_USAGE
+    assert records["unpriced"].usage_status == PRICING_STATUS_UNPRICED
+    assert records["unpriced"].estimated_cost_usd == 0.0
+    assert records["unknown"].usage_status == PRICING_STATUS_USAGE_UNKNOWN
+    assert records["unknown"].estimated_cost_usd == 0.0
+    counts = {"priced": 0, "unpriced": 0, "zero_usage": 0, "usage_unknown": 0}
+    for record in records.values():
+        counts[record.usage_status] += 1
+    assert counts == {"priced": 1, "unpriced": 1, "zero_usage": 1, "usage_unknown": 1}
+    assert rollup_pricing_status(counts) == PRICING_STATUS_USAGE_UNKNOWN
+    assert status_cost_complete(counts) is False
+
+
+def test_usage_rows_remain_append_only_across_calls(db):
+    provider, _ = _provider(
+        _FakeResponse(usage=_FakeUsage(input_tokens=100, output_tokens=10)),
+        _FakeResponse(usage=_FakeUsage(input_tokens=200, output_tokens=20)),
+    )
+    client = LLMClient(db, organization_id=None, agent_name="intake", provider=provider)
+
+    client.structured(task="first", user="analyse", mock_payload={})
+    client.structured(task="second", user="analyse", mock_payload={})
+
+    records = list(db.execute(select(LLMUsageRecord)).scalars())
+    assert len(records) == 2
+    assert len({record.id for record in records}) == 2
+    by_operation = {record.operation: record for record in records}
+    assert by_operation["first"].total_tokens == 110
+    assert by_operation["second"].total_tokens == 220
+    assert by_operation["first"].estimated_cost_usd == estimate_cost("gpt-4.1-mini", 100, 10)
+    assert by_operation["second"].estimated_cost_usd == estimate_cost("gpt-4.1-mini", 200, 20)
 
 
 # ------------------------------------------------------------- agent degradation
@@ -397,24 +725,29 @@ def test_catalog_endpoint_reports_openai_selected_but_unconfigured(monkeypatch, 
     reset_provider_cache()
 
     token = login(client, **demo_accounts["engineer"])["access_token"]
-    response = client.get("/api/v1/investigations/catalog", headers=auth_header(token))
+    response = client.get("/api/v1/code/capabilities", headers=auth_header(token))
 
     assert response.status_code == 200, response.text
-    provider = response.json()["provider"]
-    assert provider["provider"] == "openai"
-    assert provider["configured"] is False
-    assert provider["live"] is True
-    # The status payload reports capability flags, never the secret itself.
-    assert set(provider) == {
-        "provider",
-        "model",
-        "live",
-        "configured",
-        "requires_api_key",
-        "timeout_seconds",
-        "max_output_tokens",
+    capabilities = response.json()
+    assert capabilities["ai_provider"] == "openai"
+    assert capabilities["ai_investigation"] is False
+    # The capabilities payload reports flags and notes, never the secret itself.
+    assert set(capabilities) == {
+        "sandbox_execution",
+        "sandbox_reason",
+        "demo_scans",
+        "github_configured",
+        "github_missing_settings",
+        "ai_investigation",
+        "ai_provider",
+        "ai_note",
+        "pull_requests",
+        "pull_request_reason",
+        "artifact_storage",
+        "website_scanning",
+        "website_scanning_note",
     }
-    assert "sk-" not in json.dumps(provider).lower()
+    assert "sk-" not in response.text.lower()
 
 
 # ------------------------------------------------------------- configuration guard

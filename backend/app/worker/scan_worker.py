@@ -29,7 +29,7 @@ from app.core.errors import UnprocessableError
 from app.core.logging import configure_logging, get_logger
 from app.core.timeutils import utcnow
 from app.db.models.code import Repository, ScanExecution, ScanJob
-from app.db.models.enums import ScanJobStatus
+from app.db.models.enums import ScanExecutionMode, ScanJobStatus
 from app.db.session import session_scope
 from app.repositories.code_intelligence import ScanJobRepository
 from app.services.artifact_service import ArtifactStore
@@ -157,6 +157,8 @@ def execute_job(db: Session, job: ScanJob) -> ScanJob:
     job.finished_at = now
     job.error = None
     job.blocked_reason = None
+    prior_summary = job.summary or {}
+    audit_modules = list(prior_summary.get("audit_modules") or [])
     job.summary = {
         "findings_created": result.findings_created,
         "findings_updated": result.findings_updated,
@@ -170,9 +172,13 @@ def execute_job(db: Session, job: ScanJob) -> ScanJob:
         ],
         "is_demo": job.execution_mode == "demo_fixture",
         "notice": result.notice,
+        "details": result.details,
+        "audit_modules": audit_modules,
     }
     repository.last_scan_at = now
     repository.last_scan_job_id = job.id
+    if job.execution_mode == ScanExecutionMode.WEBSITE_HEALTH:
+        repository.last_website_scan_at = now
     _store_artifacts(db, job)
     _audit(
         db,

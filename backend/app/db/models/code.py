@@ -136,6 +136,11 @@ class Repository(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     # Deliberately not a foreign key: scan_jobs already points at repositories,
     # and a circular FK pair breaks table ordering on some databases.
     last_scan_job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # Optional website target for discovery/health audits. Stored only after
+    # the registering administrator confirms authorization to test the site.
+    website_url: Mapped[str | None] = mapped_column(String(2048))
+    website_authorized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_website_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
@@ -393,6 +398,14 @@ class CodeInvestigation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     reasoning: Mapped[str] = mapped_column(Text, nullable=False, default="")
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     evidence: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    affected_component: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    business_impact: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    recommended_remediation: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    validation_steps: Mapped[list | None] = mapped_column(JSONType)
+    auto_remediation_safe: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    requires_manual_investigation: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)

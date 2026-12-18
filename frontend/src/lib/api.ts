@@ -1,54 +1,25 @@
 /**
  * Thin, typed HTTP layer.
  *
- * Every request goes through one function so that authentication, the error
- * envelope, and file downloads behave identically everywhere. The backend never
- * relies on the frontend for authorization, so nothing here decides access:
- * it only presents server responses faithfully.
+ * Every request goes through one function so that authentication and the error
+ * envelope behave identically everywhere. The backend never relies on the
+ * frontend for authorization, so nothing here decides access: it only presents
+ * server responses faithfully.
  */
 
 import type {
-  AgentCatalog,
-  AgentRun,
-  AgentRunListItem,
-  AgentPerformanceResponse,
   AuditEvent,
   AuditSummary,
-  BreakdownResponse,
-  DashboardSummary,
-  Dependency,
-  HealthCheckResult,
-  ImpactAnalysis,
-  IncidentDetail,
-  IncidentListItem,
-  IncidentReport,
-  KnowledgeChunk,
-  KnowledgeDocument,
-  KnowledgeSearchResponse,
-  KnowledgeStats,
   LLMUsage,
-  LogEvent,
-  LogOverview,
-  LogSource,
-  LogStats,
-  LogUploadSummary,
   Page,
-  ApprovalDecisionResult,
-  ApprovalListItem,
-  ApprovalQueue,
-  ActionExecution,
-  RemediationPlan,
-  RemediationPlanSummary,
-  ReportListItem,
-  Service,
-  ServiceGraph,
   TokenResponse,
-  TrendResponse,
   UsageSummary,
   UserSummary,
 } from './types';
 
 import type {
+  AuditModule,
+  AuditReportResponse,
   CodeAuditEvent,
   CodeCapabilities,
   CodeInvestigation,
@@ -56,8 +27,11 @@ import type {
   CodeSettings,
   CodeSummary,
   CodeTrend,
+  DeveloperPromptResponse,
   FindingDetail,
   FindingSummary,
+  FixProposalRequest,
+  GithubConnectionTestResponse,
   GithubDiscovery,
   GithubInstallation,
   GithubStatus,
@@ -70,6 +44,10 @@ import type {
   ScanJobSummary,
   ScanTriggerResponse,
   ScannerSpec,
+  SourceVerificationCreate,
+  SourceVerificationResponse,
+  WebsiteTestRequest,
+  WebsiteTestResponse,
 } from './codeTypes';
 
 export const API_BASE: string = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
@@ -190,26 +168,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   return data as T;
 }
 
-/** Download a generated artefact with the auth header applied. */
-export async function downloadFile(path: string, filename: string, query?: Query): Promise<void> {
-  const token = tokenStore.read();
-  const response = await fetch(`${API_BASE}${path}${buildQuery(query)}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-  });
-  if (!response.ok) {
-    throw new ApiError('The file could not be downloaded.', response.status, 'download_failed', null, '');
-  }
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
-}
-
 export const api = {
   auth: {
     login: (email: string, password: string) =>
@@ -223,152 +181,6 @@ export const api = {
       }),
   },
 
-  dashboard: {
-    summary: (windowDays = 30) =>
-      request<DashboardSummary>('/dashboard/summary', { query: { window_days: windowDays } }),
-    trend: (days = 14) => request<TrendResponse>('/dashboard/trend', { query: { days } }),
-    breakdowns: (days = 30) => request<BreakdownResponse>('/dashboard/breakdowns', { query: { days } }),
-    agents: (days = 30) =>
-      request<AgentPerformanceResponse>('/dashboard/agents', { query: { days } }),
-    logs: (hours = 24) => request<LogOverview>('/dashboard/logs', { query: { hours } }),
-  },
-
-  incidents: {
-    list: (query: Query) => request<Page<IncidentListItem>>('/incidents', { query }),
-    get: (id: string) => request<IncidentDetail>(`/incidents/${id}`),
-    create: (body: Record<string, unknown>) =>
-      request<IncidentDetail>('/incidents', { method: 'POST', body }),
-    update: (id: string, body: Record<string, unknown>) =>
-      request<IncidentDetail>(`/incidents/${id}`, { method: 'PATCH', body }),
-    acknowledge: (id: string) =>
-      request<IncidentDetail>(`/incidents/${id}/acknowledge`, { method: 'POST' }),
-    investigate: (id: string) =>
-      request<IncidentDetail>(`/incidents/${id}/investigate`, { method: 'POST' }),
-    resolve: (id: string, resolution_note: string, confirmed_root_cause?: string) =>
-      request<IncidentDetail>(`/incidents/${id}/resolve`, {
-        method: 'POST',
-        body: { resolution_note, confirmed_root_cause },
-      }),
-    close: (id: string) => request<IncidentDetail>(`/incidents/${id}/close`, { method: 'POST' }),
-    reopen: (id: string, reason: string) =>
-      request<IncidentDetail>(`/incidents/${id}/reopen`, { method: 'POST', body: { reason } }),
-    note: (id: string, message: string) =>
-      request<unknown>(`/incidents/${id}/notes`, { method: 'POST', body: { message } }),
-    timeline: (id: string) => request<unknown[]>(`/incidents/${id}/timeline`),
-  },
-
-  services: {
-    list: (query: Query = {}) => request<Page<Service>>('/services', { query }),
-    get: (id: string) => request<Service>(`/services/${id}`),
-    create: (body: Record<string, unknown>) => request<Service>('/services', { method: 'POST', body }),
-    update: (id: string, body: Record<string, unknown>) =>
-      request<Service>(`/services/${id}`, { method: 'PATCH', body }),
-    remove: (id: string) => request<void>(`/services/${id}`, { method: 'DELETE' }),
-    graph: () => request<ServiceGraph>('/services/graph'),
-    dependencies: () => request<Dependency[]>('/services/dependencies'),
-    addDependency: (body: Record<string, unknown>) =>
-      request<Dependency>('/services/dependencies', { method: 'POST', body }),
-    removeDependency: (id: string) =>
-      request<void>(`/services/dependencies/${id}`, { method: 'DELETE' }),
-    healthCheck: (id: string) =>
-      request<HealthCheckResult>(`/services/${id}/health-check`, { method: 'POST' }),
-    impact: (id: string) => request<ImpactAnalysis>(`/services/${id}/impact`),
-  },
-
-  logs: {
-    upload: (
-      file: File,
-      options: { name?: string; serviceName?: string; incidentId?: string } = {},
-    ) => {
-      const form = new FormData();
-      form.append('file', file);
-      if (options.name) form.append('name', options.name);
-      if (options.serviceName) form.append('service_name', options.serviceName);
-      if (options.incidentId) form.append('incident_id', options.incidentId);
-      return request<LogUploadSummary>('/logs/upload', { method: 'POST', form });
-    },
-    sources: (query: Query = {}) => request<Page<LogSource>>('/logs/sources', { query }),
-    removeSource: (id: string) => request<void>(`/logs/sources/${id}`, { method: 'DELETE' }),
-    events: (query: Query) => request<Page<LogEvent>>('/logs/events', { query }),
-    stats: () => request<LogStats>('/logs/stats'),
-    services: () => request<string[]>('/logs/services'),
-  },
-
-  knowledge: {
-    stats: () => request<KnowledgeStats>('/knowledge/stats'),
-    documents: (query: Query = {}) => request<Page<KnowledgeDocument>>('/knowledge/documents', { query }),
-    upload: (file: File, meta: { title?: string; description?: string; tags?: string }) => {
-      const form = new FormData();
-      form.append('file', file);
-      if (meta.title) form.append('title', meta.title);
-      if (meta.description) form.append('description', meta.description);
-      if (meta.tags) form.append('tags', meta.tags);
-      return request<{
-        document: KnowledgeDocument;
-        chunks_created: number;
-        redactions: number;
-        extraction_note: string | null;
-      }>('/knowledge/documents', { method: 'POST', form });
-    },
-    remove: (id: string) => request<void>(`/knowledge/documents/${id}`, { method: 'DELETE' }),
-    chunks: (id: string) => request<Page<KnowledgeChunk>>(`/knowledge/documents/${id}/chunks`),
-    search: (query: string, topK = 6) =>
-      request<KnowledgeSearchResponse>('/knowledge/search', {
-        method: 'POST',
-        body: { query, top_k: topK },
-      }),
-  },
-
-  investigations: {
-    catalog: () => request<AgentCatalog>('/investigations/catalog'),
-    list: (query: Query = {}) => request<Page<AgentRunListItem>>('/investigations', { query }),
-    get: (id: string) => request<AgentRun>(`/investigations/${id}`),
-    start: (incident_id: string, focus?: string, auto_resolve = true) =>
-      request<AgentRun>('/investigations', {
-        method: 'POST',
-        body: { incident_id, focus: focus || null, auto_resolve },
-      }),
-    resume: (id: string) => request<AgentRun>(`/investigations/${id}/resume`, { method: 'POST' }),
-    cancel: (id: string) => request<AgentRun>(`/investigations/${id}/cancel`, { method: 'POST' }),
-  },
-
-  approvals: {
-    queue: () => request<ApprovalQueue>('/approvals/queue'),
-    list: (query: Query = {}) => request<Page<ApprovalListItem>>('/approvals', { query }),
-    get: (id: string) => request<ApprovalListItem>(`/approvals/${id}`),
-    decide: (id: string, decision: 'approved' | 'rejected' | 'changes_requested', comment?: string) =>
-      request<ApprovalDecisionResult>(`/approvals/${id}/decide`, {
-        method: 'POST',
-        body: { decision, comment, auto_resume: true },
-      }),
-  },
-
-  remediation: {
-    plans: (query: Query = {}) => request<Page<RemediationPlanSummary>>('/remediation/plans', { query }),
-    plan: (id: string) => request<RemediationPlan>(`/remediation/plans/${id}`),
-    execute: (planId: string, actionId: string) =>
-      request<ActionExecution>(`/remediation/plans/${planId}/actions/${actionId}/execute`, {
-        method: 'POST',
-      }),
-    cancelPlan: (planId: string) =>
-      request<RemediationPlan>(`/remediation/plans/${planId}/cancel`, { method: 'POST' }),
-    executions: (query: Query = {}) => request<Page<ActionExecution>>('/remediation/executions', { query }),
-  },
-
-  reports: {
-    list: (query: Query = {}) => request<Page<ReportListItem>>('/reports', { query }),
-    get: (id: string) => request<IncidentReport>(`/reports/${id}`),
-    latest: (incidentId: string) =>
-      request<IncidentReport>('/reports/latest', { query: { incident_id: incidentId } }),
-    generate: (incidentId: string, title?: string) =>
-      request<IncidentReport>('/reports', {
-        method: 'POST',
-        body: { incident_id: incidentId, title },
-      }),
-    download: (id: string, format: 'md' | 'csv' | 'pdf', incidentReference: string) =>
-      downloadFile(`/reports/${id}/download`, `${incidentReference}-report.${format}`, { format }),
-  },
-
   users: {
     list: (query: Query = {}) => request<Page<UserSummary>>('/users', { query }),
     assignable: () => request<UserSummary[]>('/users/assignable'),
@@ -376,7 +188,7 @@ export const api = {
       email: string;
       full_name: string;
       password: string;
-      role: 'admin' | 'engineer' | 'viewer';
+      role: 'admin' | 'engineer';
     }) => request<UserSummary>('/users', { method: 'POST', body }),
     updateRole: (id: string, role: string) =>
       request<UserSummary>(`/users/${id}/role`, { method: 'PATCH', body: { role } }),
@@ -401,6 +213,13 @@ export const api = {
     capabilities: () => request<CodeCapabilities>('/code/capabilities'),
     scanners: () => request<ScannerSpec[]>('/code/scanners'),
     settings: () => request<CodeSettings>('/code/settings'),
+    auditModules: () => request<AuditModule[]>('/code/audit-modules'),
+    websiteTest: (body: WebsiteTestRequest) =>
+      request<WebsiteTestResponse>('/code/website-test', { method: 'POST', body }),
+    auditReport: (repositoryId?: string) =>
+      request<AuditReportResponse>('/code/reports/audit', {
+        query: { repository_id: repositoryId || undefined },
+      }),
 
     repositories: {
       list: (query: Query = {}) => request<Page<RepositorySummary>>('/code/repositories', { query }),
@@ -448,6 +267,17 @@ export const api = {
         }),
       createPatch: (id: string, body: Record<string, unknown>) =>
         request<PatchDetail>(`/code/findings/${id}/patches`, { method: 'POST', body }),
+      fixProposal: (id: string, body: FixProposalRequest) =>
+        request<PatchDetail>(`/code/findings/${id}/fix-proposals`, { method: 'POST', body }),
+      developerPrompt: (id: string) =>
+        request<DeveloperPromptResponse>(`/code/findings/${id}/developer-prompt`, {
+          method: 'POST',
+        }),
+      sourceVerification: (id: string, body: SourceVerificationCreate) =>
+        request<SourceVerificationResponse>(`/code/findings/${id}/source-verification`, {
+          method: 'POST',
+          body,
+        }),
     },
 
     patches: {
@@ -492,6 +322,11 @@ export const api = {
         request<{ added: number; updated: number; total: number }>(
           `/code/github/installations/${installationId}/sync`,
           { method: 'POST', body: { github_repo_ids: repoIds ?? null } },
+        ),
+      test: (installationId: number) =>
+        request<GithubConnectionTestResponse>(
+          `/code/github/installations/${installationId}/test`,
+          { method: 'POST' },
         ),
     },
   },

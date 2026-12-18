@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { BadgeCheck, FileCheck2, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { PatchSummary } from '@/lib/codeTypes';
-import { humanize, relativeTime } from '@/lib/format';
+import { relativeTime } from '@/lib/format';
 import { useAuth } from '@/app/AuthProvider';
 import { RepoLink } from '@/components/code';
 import {
@@ -21,21 +21,20 @@ import {
 } from '@/components/ui';
 
 /**
- * Approval queue (`/code/approvals`) and validation queue (`/code/validation`).
+ * Approval queue (`/code/approvals`).
  *
- * Approving happens on the patch page, where the reviewer sees the diff, the
+ * Approving happens on the patch page, where the approver sees the diff, the
  * validation checks and whether tests actually ran. This page only routes them
  * there — it never offers a one-click approve.
  */
-export function CodeApprovalsPage({ variant = 'approvals' }: { variant?: 'approvals' | 'validation' }) {
+export function CodeApprovalsPage() {
   const { can } = useAuth();
   const [page, setPage] = useState(1);
 
-  const statuses = variant === 'approvals' ? ['awaiting_approval'] : ['pending_validation', 'validation_failed'];
-
   const patches = useQuery({
-    queryKey: ['code-patches', 'queue', variant, page],
-    queryFn: () => api.code.patches.list({ status: statuses, page, page_size: 20 }),
+    queryKey: ['code-patches', 'queue', page],
+    queryFn: () =>
+      api.code.patches.list({ status: ['awaiting_approval'], page, page_size: 20 }),
   });
 
   const summary = useQuery({ queryKey: ['code-summary'], queryFn: api.code.summary });
@@ -43,13 +42,9 @@ export function CodeApprovalsPage({ variant = 'approvals' }: { variant?: 'approv
   return (
     <div className="animate-fade-up">
       <PageHeader
-        eyebrow="Review workflow"
-        title={variant === 'approvals' ? 'Approval queue' : 'Validation queue'}
-        description={
-          variant === 'approvals'
-            ? 'Proposals that passed validation and wait for a human decision. The author of a proposal cannot approve it.'
-            : 'Proposals whose static validation has not passed. A proposal cannot reach the approval queue while validation is pending or failed.'
-        }
+        eyebrow="Approval workflow"
+        title="Approval queue"
+        description="Proposals that passed validation and wait for a human decision. The author of a proposal cannot approve it."
         actions={
           <Link to="/code/fixes" className="btn-ghost">
             <ShieldCheck className="h-4 w-4" />
@@ -80,12 +75,8 @@ export function CodeApprovalsPage({ variant = 'approvals' }: { variant?: 'approv
       ) : patches.data && patches.data.items.length > 0 ? (
         <Card>
           <CardHeader
-            title={variant === 'approvals' ? 'Waiting on a reviewer' : 'Waiting on validation'}
-            subtitle={
-              variant === 'approvals'
-                ? 'Open a proposal to read the diff before deciding.'
-                : 'Re-run validation from the proposal page; without a sandbox, tests are recorded as not run.'
-            }
+            title="Waiting on approval"
+            subtitle="Open a proposal to read the diff before deciding."
           />
           <ul className="divide-y divide-line/60">
             {patches.data.items.map((patch: PatchSummary) => (
@@ -144,13 +135,8 @@ export function CodeApprovalsPage({ variant = 'approvals' }: { variant?: 'approv
         <Card>
           <EmptyState
             icon={<FileCheck2 className="h-8 w-8" />}
-            title={variant === 'approvals' ? 'Nothing waiting for approval' : 'Nothing waiting for validation'}
-            description={
-              variant === 'approvals'
-                ? 'Proposals appear here after their static validation passes. A deterministic scan on a demo repository never produces a proposal by itself.'
-                : humanize('pending_validation') +
-                  ' and validation_failed proposals appear here. Every new proposal starts as pending validation.'
-            }
+            title="Nothing waiting for approval"
+            description="Proposals appear here after their static validation passes. Every approval is a human decision on the patch page."
             action={
               <Link to="/code/fixes" className="btn-ghost">
                 Browse fix proposals

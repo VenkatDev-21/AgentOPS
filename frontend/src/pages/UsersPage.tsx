@@ -25,24 +25,21 @@ interface CreateUserForm {
   full_name: string;
   email: string;
   password: string;
-  role: 'admin' | 'engineer' | 'viewer';
+  role: 'admin' | 'engineer';
 }
 
 const ROLES: { id: CreateUserForm['role']; title: string; summary: string }[] = [
   {
     id: 'admin',
     title: 'Administrator',
-    summary: 'Everything an engineer can do, plus creating accounts, changing roles and reading the audit trail.',
+    summary:
+      'Everything a developer can do, plus managing accounts, roles, deployment settings and the audit trail.',
   },
   {
     id: 'engineer',
-    title: 'Engineer',
-    summary: 'Declare incidents, upload logs, run investigations, execute remediation and resolve incidents.',
-  },
-  {
-    id: 'viewer',
-    title: 'Viewer',
-    summary: 'Read-only: dashboards, incidents, investigations, reports. Every write is refused with 403.',
+    title: 'Developer',
+    summary:
+      'Connect projects, run analyses, inspect findings, generate fixes and approve them before they ship.',
   },
 ];
 
@@ -101,7 +98,7 @@ export function UsersPage() {
       <PageHeader
         eyebrow="Access control"
         title="People & roles"
-        description="Accounts are created by an administrator and the role decides what the server allows. There is no self-service sign-up in the product: the three demo logins come from the seed script."
+        description="Accounts are created by an administrator and the role decides what the server allows. There is no self-service sign-up in the product."
         actions={
           <Button onClick={() => setCreateOpen(true)}>
             <UserPlus className="h-3.5 w-3.5" />
@@ -110,17 +107,15 @@ export function UsersPage() {
         }
       />
 
-      <div className="mb-4 grid gap-3 md:grid-cols-3">
+      <div className="mb-4 grid gap-3 md:grid-cols-2">
         {ROLES.map((item) => (
           <Card key={item.id} className="p-4">
             <div className="flex items-center gap-2">
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 {item.id === 'admin' ? (
                   <ShieldCheck className="h-4 w-4" />
-                ) : item.id === 'engineer' ? (
-                  <KeyRound className="h-4 w-4" />
                 ) : (
-                  <Users className="h-4 w-4" />
+                  <KeyRound className="h-4 w-4" />
                 )}
               </span>
               <p className="text-sm font-medium text-ink">{item.title}</p>
@@ -149,8 +144,7 @@ export function UsersPage() {
               <Select className="!w-36" value={role} onChange={(event) => setRole(event.target.value)}>
                 <option value="">All roles</option>
                 <option value="admin">Admin</option>
-                <option value="engineer">Engineer</option>
-                <option value="viewer">Viewer</option>
+                <option value="engineer">Developer</option>
               </Select>
             </div>
           }
@@ -205,8 +199,7 @@ export function UsersPage() {
                           }
                         >
                           <option value="admin">Admin</option>
-                          <option value="engineer">Engineer</option>
-                          <option value="viewer">Viewer</option>
+                          <option value="engineer">Developer</option>
                         </Select>
                       </td>
                       <td className="px-4 py-3">
@@ -311,10 +304,12 @@ export function UsersPage() {
               })}
             />
           </Field>
-          <Field label="Role" hint="Viewers can only read; engineers can run the full response loop.">
+          <Field
+            label="Role"
+            hint="Developers can run analyses and approve fixes; administrators also manage people and settings."
+          >
             <Select {...form.register('role')}>
-              <option value="engineer">Engineer</option>
-              <option value="viewer">Viewer</option>
+              <option value="engineer">Developer</option>
               <option value="admin">Administrator</option>
             </Select>
           </Field>

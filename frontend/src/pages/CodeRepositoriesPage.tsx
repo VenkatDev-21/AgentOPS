@@ -39,6 +39,8 @@ interface Draft {
   language: RepositoryLanguage;
   is_demo: boolean;
   scanners: string[];
+  website_url: string;
+  website_authorized: boolean;
 }
 
 const EMPTY: Draft = {
@@ -48,6 +50,8 @@ const EMPTY: Draft = {
   language: 'python',
   is_demo: true,
   scanners: [],
+  website_url: '',
+  website_authorized: false,
 };
 
 export function CodeRepositoriesPage() {
@@ -96,6 +100,8 @@ export function CodeRepositoriesPage() {
         is_demo: draft.is_demo,
         is_private: true,
         scanners: draft.scanners,
+        website_url: draft.website_url.trim() || null,
+        website_authorized: draft.website_authorized,
       }),
     onSuccess: () => {
       setOpen(false);
@@ -221,6 +227,17 @@ export function CodeRepositoriesPage() {
                           {repository.description || 'No description'} ·{' '}
                           {repository.scans_7d} scan(s) in 7d
                         </p>
+                        {repository.website_url ? (
+                          <p className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted">
+                            <Tag>website</Tag>
+                            <span className="truncate">{repository.website_url}</span>
+                            {repository.last_website_scan_at ? (
+                              <span>
+                                · audited {relativeTime(repository.last_website_scan_at)}
+                              </span>
+                            ) : null}
+                          </p>
+                        ) : null}
                       </td>
                       <td className="px-4 py-2.5 text-xs text-sub">
                         {humanize(repository.language)}
@@ -381,7 +398,35 @@ export function CodeRepositoriesPage() {
               maxLength={2000}
             />
           </Field>
+          <Field
+            label="Website URL"
+            hint="Optional public HTTP(S) URL to audit. SSRF protections block private addresses; only same-host links and assets are probed."
+            className="sm:col-span-2"
+          >
+            <Input
+              value={draft.website_url}
+              onChange={(event) => setDraft({ ...draft, website_url: event.target.value })}
+              placeholder="https://app.example.com"
+              maxLength={500}
+            />
+          </Field>
         </div>
+
+        <label className="mt-3 flex items-start gap-2 rounded-lg border border-line bg-bg/40 px-3 py-2 text-xs">
+          <input
+            type="checkbox"
+            checked={draft.website_authorized}
+            onChange={(event) => setDraft({ ...draft, website_authorized: event.target.checked })}
+            className="mt-0.5"
+          />
+          <span>
+            <span className="font-medium text-ink">I am authorized to test this website</span>
+            <span className="mt-0.5 block text-muted">
+              Website audits only run against a URL you own or have explicit written permission to
+              test. Unauthorized targets are refused by the server.
+            </span>
+          </span>
+        </label>
 
         <label className="mt-3 flex items-start gap-2 rounded-lg border border-line bg-bg/40 px-3 py-2 text-xs">
           <input

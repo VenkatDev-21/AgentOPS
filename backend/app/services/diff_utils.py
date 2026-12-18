@@ -1,7 +1,7 @@
 """Unified diff parsing used by patch proposals and validation.
 
 Only standard unified diffs are accepted. Refusing anything else keeps the
-stored diff and the per-file statistics consistent with what a reviewer sees.
+stored diff and the per-file statistics consistent with what an approver sees.
 """
 
 from __future__ import annotations

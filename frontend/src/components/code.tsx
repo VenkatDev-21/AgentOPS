@@ -7,8 +7,20 @@
  * requests.
  */
 
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Beaker, Bot, CheckCircle2, Github, Lock } from 'lucide-react';
+import {
+  AlertTriangle,
+  Beaker,
+  Bot,
+  Check,
+  CheckCircle2,
+  Copy,
+  Github,
+  Globe,
+  Lock,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { cx } from '@/lib/format';
 import type { CodeCapabilities } from '@/lib/codeTypes';
 import { Tag } from '@/components/ui';
@@ -25,7 +37,7 @@ export function DemoBadge() {
 export function CapabilityStrip({ capabilities }: { capabilities?: CodeCapabilities }) {
   if (!capabilities) return null;
 
-  const items = [
+  const items: { key: string; ok: boolean; icon: LucideIcon; label: string; detail: string }[] = [
     {
       key: 'sandbox',
       ok: capabilities.sandbox_execution,
@@ -51,10 +63,23 @@ export function CapabilityStrip({ capabilities }: { capabilities?: CodeCapabilit
         : 'Deterministic investigations only',
       detail: capabilities.ai_note,
     },
-  ] as const;
+  ];
+
+  // Newer servers advertise website scanning; older payloads do not.
+  if (capabilities.website_scanning !== undefined) {
+    items.push({
+      key: 'website',
+      ok: capabilities.website_scanning,
+      icon: capabilities.website_scanning ? CheckCircle2 : Globe,
+      label: capabilities.website_scanning ? 'Authorized website scanning' : 'Website scanning unavailable',
+      detail: capabilities.website_scanning_note ?? '',
+    });
+  }
 
   return (
-    <div className="mb-4 grid gap-2 md:grid-cols-3">
+    <div
+      className={cx('mb-4 grid gap-2 md:grid-cols-3')}
+    >
       {items.map((item) => (
         <div
           key={item.key}
@@ -213,5 +238,119 @@ export function Location({ path, line }: { path: string; line: number | null }) 
       {path}
       {line ? `:${line}` : ''}
     </span>
+  );
+}
+
+/** Canonical application layers; mirrors backend audit_taxonomy.LAYERS. */
+export const LAYER_OPTIONS: { value: string; label: string }[] = [
+  { value: 'frontend', label: 'Frontend' },
+  { value: 'backend', label: 'Backend' },
+  { value: 'api', label: 'API' },
+  { value: 'database', label: 'Database' },
+  { value: 'deployment', label: 'Deployment' },
+  { value: 'dependencies', label: 'Dependencies' },
+];
+
+const LAYER_LABELS: Record<string, string> = LAYER_OPTIONS.reduce<Record<string, string>>(
+  (acc, option) => {
+    acc[option.value] = option.label;
+    return acc;
+  },
+  {},
+);
+
+export function layerLabel(layer: string): string {
+  return LAYER_LABELS[layer] ?? layer.replace(/_/g, ' ');
+}
+
+export function LayerTags({ layers }: { layers?: string[] }) {
+  if (!layers || layers.length === 0) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {layers.map((layer) => (
+        <span
+          key={layer}
+          className="inline-flex items-center rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-primary"
+        >
+          {layerLabel(layer)}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/**
+ * Honest label for an investigation or developer-prompt run: distinguishes a
+ * configured live LLM call from deterministic analysis. Never claims AI when
+ * the server did not actually invoke a model.
+ */
+export function AnalysisModeBadge({
+  analysisMode,
+  provider,
+  model,
+  aiGenerated,
+}: {
+  analysisMode?: string;
+  provider?: string;
+  model?: string;
+  aiGenerated?: boolean;
+}) {
+  const live =
+    analysisMode === 'live_ai' || (analysisMode === undefined && aiGenerated === true);
+  const providerLabel = (provider ?? '').toLowerCase();
+  const isGemini = live && providerLabel === 'gemini';
+  const isMock = !live && (providerLabel === 'mock' || providerLabel === 'deterministic');
+  return (
+    <span
+      className={cx(
+        'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide',
+        live
+          ? 'border-primary/40 bg-primary/10 text-primary'
+          : 'border-line bg-elevated text-muted',
+      )}
+      title={
+        live
+          ? `Live LLM analysis via ${provider ?? 'configured provider'}${model ? ` (${model})` : ''}`
+          : `Deterministic analysis — no LLM call was made${isMock ? ` (${providerLabel} provider)` : ''}`
+      }
+    >
+      {isGemini ? 'Live Gemini analysis' : live ? 'Live AI analysis' : 'Deterministic analysis'}
+      {provider && !isGemini ? (
+        <span className="normal-case tracking-normal">
+          · {isMock ? 'mock provider — no LLM call' : provider}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+export function CopyButton({
+  text,
+  label = 'Copy',
+  className,
+}: {
+  text: string;
+  label?: string;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={() => void copy()}
+      className={cx('btn-ghost !px-2 !py-1 text-xs', className)}
+    >
+      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+      {copied ? 'Copied' : label}
+    </button>
   );
 }

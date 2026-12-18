@@ -113,10 +113,10 @@ so a fresh production deployment has no users and no way to invite one. Bootstra
 it once, in this order:
 
 1. Start with development settings (`APP_ENV=development`) so the idempotent seed
-   creates the three demo accounts in the default organization.
+   creates the two demo accounts in the default organization.
 2. Sign in as `admin@agentops.dev`, change that password immediately
-   (`POST /api/v1/auth/change-password`), then deactivate the `engineer@` and
-   `viewer@` demo accounts under **People & roles** — their passwords are public.
+   (`POST /api/v1/auth/change-password`), then deactivate the `engineer@`
+   demo account under **People & roles** — its password is public.
 3. Switch to production settings: `APP_ENV=production`, `DEBUG=false`, a fresh
    `SECRET_KEY` of at least 32 characters, and the PostgreSQL `DATABASE_URL`.
    Restart. The seed and `init_db()` are both skipped from then on and

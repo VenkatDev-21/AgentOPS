@@ -1,5 +1,16 @@
 # AgentOps Intelligence — Code Intelligence Architecture & Phase Plan
 
+> **HISTORICAL DESIGN SNAPSHOT (superseded in part).** This document describes the
+> architecture as planned while the legacy operational incident product (incidents, alerts,
+> logs, services, knowledge base, simulated remediation, reports) still existed and while the
+> `viewer` role was still present. Those surfaces and the `viewer` role have since been
+> removed. AgentOPS is now a single application & deployment troubleshooting product with
+> roles `admin` and `engineer` (displayed as Developer) and the six-item navigation
+> (Dashboard, Projects, Analysis, Findings & Fixes, Integrations, Settings). For the current
+> behaviour, endpoints and setup see `README.md` and `docs/SECURITY.md`. References below to
+> the operational product, `/projects`, `/dashboard`, `viewer`, or the old test counts are
+> kept only as historical context.
+
 **Status:** Phases 2–10 implemented (see §15). Live GitHub connection and a real sandbox
 runner host remain blocked on operator-provided credentials/infrastructure (§17, §19).
 **Last verified:** 2026-12-14 against the working tree — backend 267 pytest tests

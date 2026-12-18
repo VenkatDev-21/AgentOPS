@@ -20,6 +20,7 @@ import time
 import uuid
 from datetime import timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import jwt
@@ -50,12 +51,14 @@ from app.db.models.code import (
 from app.db.models.enums import (
     PullRequestStatus,
     RepositoryStatus,
+    ScanJobStatus,
     ScanTrigger,
     WebhookStatus,
 )
 from app.db.models.identity import User
 from app.repositories.code_intelligence import RepositoryRepository
 from app.services.audit_service import record_audit
+from app.services.code_audit import record_repo_event
 from app.services.scan_queue import enqueue_scan
 
 
@@ -67,6 +70,10 @@ class GithubApiError(RuntimeError):
     def __init__(self, status_code: int, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class GithubBranchNotFound(RuntimeError):
+    """The head branch was verified against GitHub and does not exist."""
 
 
 def verify_webhook_signature(body: bytes, signature: str | None, secret: str) -> bool:
@@ -261,6 +268,25 @@ class GithubAppClient:
                 break
         return repositories
 
+    def branch_exists(
+        self, installation_id: int, *, owner: str, repo: str, branch: str
+    ) -> bool:
+        token = self.installation_token(installation_id)
+        encoded = quote(branch, safe="")
+        try:
+            self._request(
+                "GET",
+                f"/repos/{owner}/{repo}/branches/{encoded}",
+                token=token,
+            )
+        except GithubApiError as exc:
+            # 404 means the branch is absent; 409 means the repository has no
+            # commits yet, so no branch can exist either.
+            if exc.status_code in {404, 409}:
+                return False
+            raise
+        return True
+
     def create_pull_request(
         self,
         installation_id: int,
@@ -432,6 +458,11 @@ class GithubService:
 
     def discover(self, actor: User, installation_id: int) -> dict[str, Any]:
         installation = self._get_installation(actor.organization_id, installation_id)
+        if installation.status != "active":
+            raise ConflictError(
+                f"GitHub installation is {installation.status}. Reconnect it before discovery.",
+                details={"status": installation.status},
+            )
         if not settings.github_configured:
             raise ServiceUnavailableError(
                 "GitHub App credentials are not configured.",
@@ -446,32 +477,91 @@ class GithubService:
                 "GitHub repository discovery failed.",
                 details={"status": exc.status_code, "reason": str(exc)[:300]},
             ) from exc
+        repositories = [
+            {
+                "github_repo_id": item.get("id"),
+                "full_name": item.get("full_name"),
+                "default_branch": item.get("default_branch") or "main",
+                "private": bool(item.get("private")),
+                "language": (item.get("language") or "").lower() or None,
+                "html_url": item.get("html_url"),
+                "clone_url": item.get("clone_url"),
+                "description": item.get("description") or "",
+                "archived": bool(item.get("archived")),
+            }
+            for item in remote
+            if item.get("id") and item.get("full_name")
+        ]
         return {
             "installation_id": installation.installation_id,
             "account_login": installation.account_login,
-            "total": len(remote),
-            "repositories": [
-                {
-                    "github_repo_id": item.get("id"),
-                    "full_name": item.get("full_name"),
-                    "default_branch": item.get("default_branch") or "main",
-                    "private": bool(item.get("private")),
-                    "language": (item.get("language") or "").lower() or None,
-                    "html_url": item.get("html_url"),
-                    "clone_url": item.get("clone_url"),
-                    "description": item.get("description") or "",
-                    "archived": bool(item.get("archived")),
-                }
-                for item in remote
-                if item.get("id") and item.get("full_name")
-            ],
+            "total": len(repositories),
+            "repositories": repositories,
             "note": "Only repositories granted to this installation are returned by GitHub.",
+        }
+
+    def test_installation(self, actor: User, installation_id: int) -> dict[str, Any]:
+        """Verify a stored installation with GitHub without mutating it."""
+        installation = self._get_installation(actor.organization_id, installation_id)
+        base: dict[str, Any] = {
+            "configured": settings.github_configured,
+            "installation_id": installation.installation_id,
+            "account_login": installation.account_login,
+            "account_type": installation.account_type,
+            "permissions": dict(installation.permissions or {}),
+            "repository_selection": installation.repository_selection,
+            "status": installation.status,
+            "last_synced_at": installation.last_synced_at,
+        }
+        if not settings.github_configured:
+            return {
+                **base,
+                "verified": False,
+                "message": (
+                    "GitHub App credentials are not configured; the connection cannot be "
+                    "verified. Missing: " + ", ".join(settings.github_missing_settings)
+                ),
+            }
+        if installation.status != "active":
+            return {
+                **base,
+                "verified": False,
+                "message": (
+                    f"Installation is {installation.status}; reconnect it in GitHub before testing."
+                ),
+            }
+        try:
+            data = self.client.get_installation(installation_id)
+        except GithubNotConfigured as exc:
+            return {**base, "verified": False, "message": str(exc)[:300]}
+        except GithubApiError as exc:
+            return {
+                **base,
+                "verified": False,
+                "message": f"GitHub rejected the installation lookup (HTTP {exc.status_code}).",
+            }
+        account = data.get("account") or {}
+        permissions = data.get("permissions")
+        repository_selection = data.get("repository_selection")
+        return {
+            **base,
+            "verified": True,
+            "account_login": account.get("login") or base["account_login"],
+            "account_type": account.get("type") or base["account_type"],
+            "permissions": permissions if isinstance(permissions, dict) else base["permissions"],
+            "repository_selection": repository_selection or base["repository_selection"],
+            "message": "GitHub App installation verified with a live installation lookup.",
         }
 
     def sync_repositories(
         self, actor: User, installation_id: int, repo_ids: list[int] | None = None
     ) -> dict[str, int]:
         installation = self._get_installation(actor.organization_id, installation_id)
+        if installation.status != "active":
+            raise ConflictError(
+                f"GitHub installation is {installation.status}. Reconnect it before syncing.",
+                details={"status": installation.status},
+            )
         if not settings.github_configured:
             raise ServiceUnavailableError(
                 "GitHub App credentials are not configured.",
@@ -487,7 +577,14 @@ class GithubService:
                 details={"status": exc.status_code, "reason": str(exc)[:300]},
             ) from exc
 
-        selected = [item for item in remote if not repo_ids or item.get("id") in set(repo_ids)]
+        requested_ids = set(repo_ids) if repo_ids else None
+        selected = [
+            item
+            for item in remote
+            if item.get("id") is not None
+            and item.get("full_name")
+            and (requested_ids is None or item.get("id") in requested_ids)
+        ]
         added = 0
         updated = 0
         for item in selected:
@@ -547,7 +644,8 @@ class GithubService:
 
         try:
             note = self._dispatch(record, event, payload, organization_id, installation_id)
-            record.status = WebhookStatus.PROCESSED
+            if record.status != WebhookStatus.IGNORED:
+                record.status = WebhookStatus.PROCESSED
             record.processed_at = utcnow()
             if note:
                 record.error = note[:4000]
@@ -602,21 +700,62 @@ class GithubService:
         if event == "installation_repositories":
             added = payload.get("repositories_added") or []
             removed = payload.get("repositories_removed") or []
+            changed = False
             for item in removed:
                 repo = self.repositories.get_by(
                     organization_id=organization_id, github_repo_id=item.get("id")
                 )
                 if repo is not None:
+                    # Never delete rows: historical scans, findings and audits
+                    # stay attached. The repository is only disconnected.
                     repo.status = RepositoryStatus.DISCONNECTED
                     repo.scan_enabled = False
+                    record_repo_event(
+                        self.db,
+                        organization_id=organization_id,
+                        action="github.repository_removed",
+                        entity_type="repository",
+                        entity_id=repo.id,
+                        repository_id=repo.id,
+                        description=(
+                            f"Repository {repo.full_name} was removed from GitHub "
+                            "installation access; history retained"
+                        ),
+                        data={"github_repo_id": item.get("id")},
+                    )
+                    changed = True
             if not settings.github_configured:
+                # Removals are fully applied locally and need no GitHub
+                # credentials. Stamp the sync before the credential-less
+                # return so processed removals are reflected; skipped
+                # additions leave it untouched when nothing changed.
+                if changed:
+                    installation.last_synced_at = utcnow()
                 return "Repositories changed; credential missing so additions were not synchronized."
             for item in added:
                 if item.get("id") and item.get("full_name"):
                     full = dict(item)
                     full.setdefault("owner", {"login": full["full_name"].split("/")[0]})
                     full.setdefault("name", full["full_name"].split("/")[-1])
-                    self._upsert_repository(organization_id, installation, full)
+                    repo, created = self._upsert_repository(
+                        organization_id, installation, full
+                    )
+                    record_repo_event(
+                        self.db,
+                        organization_id=organization_id,
+                        action="github.repository_added",
+                        entity_type="repository",
+                        entity_id=repo.id,
+                        repository_id=repo.id,
+                        description=(
+                            f"Repository {repo.full_name} "
+                            f"{'added to' if created else 'confirmed on'} installation access"
+                        ),
+                        data={"github_repo_id": repo.github_repo_id, "created": created},
+                    )
+                    changed = True
+            if changed:
+                installation.last_synced_at = utcnow()
             return None
 
         if event == "push":
@@ -631,31 +770,82 @@ class GithubService:
     def _on_push(
         self, record: WebhookEvent, payload: dict[str, Any], organization_id: uuid.UUID
     ) -> str | None:
+        """Record a push and enqueue work without conflating ack with execution.
+
+        The webhook stays ``processed`` once it has been safely accepted; the
+        scan job carries the real execution state (``queued`` or ``blocked``).
+        Nothing here marks a scan succeeded.
+        """
         repo_data = payload.get("repository") or {}
-        full_name = str(repo_data.get("full_name") or "")
+        full_name = str(repo_data.get("full_name") or "").strip().lower()
         ref = str(payload.get("ref") or "")
         if not full_name or not ref.startswith("refs/heads/"):
             record.status = WebhookStatus.IGNORED
             return "Not a branch push."
-        repo = self.repositories.get_by(organization_id=organization_id, full_name=full_name.lower())
+        repo = self.repositories.get_by(organization_id=organization_id, full_name=full_name)
         if repo is None or not repo.scan_enabled or repo.status != RepositoryStatus.ACTIVE:
             record.status = WebhookStatus.IGNORED
             return "Repository is not registered or scanning is disabled."
         branch = ref.removeprefix("refs/heads/")
         commit = str(payload.get("after") or "") or None
-        job, _ = enqueue_scan(
+        job, deduplicated = enqueue_scan(
             self.db,
             repo,
             mode="sandbox",
             trigger=ScanTrigger.WEBHOOK,
             branch=branch,
             commit_sha=commit,
-            allow_blocked=False,
+            allow_blocked=True,
         )
         if job is None:
             record.status = WebhookStatus.IGNORED
-            return "Push received; no sandbox runner is configured so no scan was queued."
-        return None
+            return "Push received; no scan job could be created."
+        job_status = str(job.status)
+        if deduplicated:
+            record_repo_event(
+                self.db,
+                organization_id=organization_id,
+                action="scan.deduplicated",
+                entity_type="scan_job",
+                entity_id=job.id,
+                repository_id=repo.id,
+                description=f"Push on {branch} reused active scan job {job.id}",
+                actor_label="github-webhook",
+                data={"branch": branch, "commit_sha": commit, "status": job_status},
+            )
+            return f"Push received; reusing active scan job {job.id} (status: {job_status})."
+        if job.status == ScanJobStatus.BLOCKED:
+            record_repo_event(
+                self.db,
+                organization_id=organization_id,
+                action="scan.blocked",
+                entity_type="scan_job",
+                entity_id=job.id,
+                repository_id=repo.id,
+                description=f"Push on {branch} blocked: {job.blocked_reason}",
+                actor_label="github-webhook",
+                data={
+                    "branch": branch,
+                    "commit_sha": commit,
+                    "reason": job.blocked_reason,
+                },
+            )
+            return (
+                f"Push received; scan blocked ({job.blocked_reason}). "
+                "No scan was executed."
+            )
+        record_repo_event(
+            self.db,
+            organization_id=organization_id,
+            action="scan.queued",
+            entity_type="scan_job",
+            entity_id=job.id,
+            repository_id=repo.id,
+            description=f"Push on {branch} queued scan job {job.id}",
+            actor_label="github-webhook",
+            data={"branch": branch, "commit_sha": commit, "status": job_status},
+        )
+        return f"Push received; scan job {job.id} queued. No scan has run yet."
 
     def _on_pull_request(
         self, payload: dict[str, Any], organization_id: uuid.UUID
@@ -730,11 +920,19 @@ class GithubService:
         installation: GithubInstallation,
         item: dict[str, Any],
     ) -> tuple[Repository, bool]:
-        full_name = str(item.get("full_name") or "").lower()
+        full_name = str(item.get("full_name") or "").strip().lower()
+        github_repo_id = item.get("id")
+        if not full_name or "/" not in full_name or github_repo_id is None:
+            raise ValueError("Repository metadata must include id and full_name.")
         owner, _, name = full_name.partition("/")
         repo = self.repositories.get_by(
-            organization_id=organization_id, github_repo_id=item.get("id")
+            organization_id=organization_id, github_repo_id=github_repo_id
         )
+        if repo is None:
+            # A repository registered manually with the same name can be
+            # linked to GitHub on first sync instead of violating the unique
+            # (organization_id, full_name) constraint.
+            repo = self.repositories.get_by_full_name(organization_id, full_name)
         created = repo is None
         if repo is None:
             repo = Repository(
@@ -745,17 +943,29 @@ class GithubService:
                 is_demo=False,
             )
             self.db.add(repo)
+        was_archived = bool(repo.is_archived) if not created else False
+        was_disconnected = (
+            not created and str(repo.status) == RepositoryStatus.DISCONNECTED
+        )
         language = str(item.get("language") or "").strip().lower()
         repo.installation_id = installation.id
-        repo.github_repo_id = item.get("id")
+        repo.github_repo_id = github_repo_id
+        repo.full_name = full_name
+        repo.owner = owner
+        repo.name = name or full_name
         repo.default_branch = str(item.get("default_branch") or repo.default_branch or "main")
         repo.description = str(item.get("description") or "")[:2000]
-        repo.html_url = item.get("html_url")
-        repo.clone_url = item.get("clone_url")
+        repo.html_url = item.get("html_url") or repo.html_url
+        repo.clone_url = item.get("clone_url") or repo.clone_url
         repo.is_private = bool(item.get("private", True))
         repo.is_archived = bool(item.get("archived", False))
         repo.status = RepositoryStatus.ACTIVE
-        repo.scan_enabled = not repo.is_archived
+        if repo.is_archived:
+            repo.scan_enabled = False
+        elif created or was_disconnected or was_archived:
+            repo.scan_enabled = True
+        # Existing active repositories keep their manually configured
+        # scan_enabled flag; a sync must not silently re-enable scanning.
         if language:
             repo.language = _normalize_language(language)
         self.db.flush()
@@ -779,11 +989,20 @@ class GithubService:
     def _org_for_installation(self, installation_id: int | None) -> uuid.UUID | None:
         if installation_id is None:
             return None
-        stmt = select(GithubInstallation).where(
-            GithubInstallation.installation_id == installation_id
+        stmt = (
+            select(GithubInstallation)
+            .where(GithubInstallation.installation_id == installation_id)
+            .order_by(GithubInstallation.created_at.desc())
         )
-        installation = self.db.execute(stmt).scalars().first()
-        return installation.organization_id if installation else None
+        rows = list(self.db.execute(stmt).scalars().all())
+        if not rows:
+            return None
+        # A revoked historical row must not shadow the organization that now
+        # owns an active or suspended installation with the same number.
+        for row in rows:
+            if row.status in ("active", "suspended"):
+                return row.organization_id
+        return rows[0].organization_id
 
     def _audit(
         self,
@@ -812,6 +1031,29 @@ class GithubService:
         )
 
     # ------------------------------------------------------------ pull request
+    def branch_exists(
+        self,
+        *,
+        installation: GithubInstallation,
+        repository: Repository,
+        branch: str,
+    ) -> bool:
+        """Ask GitHub whether the branch exists; never trust a client assertion."""
+        try:
+            return self.client.branch_exists(
+                installation.installation_id,
+                owner=repository.owner,
+                repo=repository.name,
+                branch=branch,
+            )
+        except GithubNotConfigured as exc:
+            raise ServiceUnavailableError(str(exc)) from exc
+        except GithubApiError as exc:
+            raise UnprocessableError(
+                "GitHub branch verification failed.",
+                details={"status": exc.status_code, "reason": str(exc)[:300]},
+            ) from exc
+
     def open_pull_request(
         self,
         actor: User,
@@ -822,12 +1064,19 @@ class GithubService:
         base_branch: str,
         title: str,
         body: str,
+        verify_branch: bool = True,
     ) -> dict[str, Any]:
         """Create a real PR. Callers must have already approved the patch."""
         if not settings.github_configured:
             raise ServiceUnavailableError(
                 "GitHub App credentials are not configured.",
                 details={"missing": settings.github_missing_settings},
+            )
+        if verify_branch and not self.branch_exists(
+            installation=installation, repository=repository, branch=head_branch
+        ):
+            raise GithubBranchNotFound(
+                f"Branch '{head_branch}' does not exist in {repository.full_name}."
             )
         try:
             return self.client.create_pull_request(

@@ -26,7 +26,7 @@ def list_users(
     actor: AdminUser,
     db: DbSession,
     q: Annotated[str | None, Query(max_length=120)] = None,
-    role: Annotated[str | None, Query(pattern="^(admin|engineer|viewer)$")] = None,
+    role: Annotated[str | None, Query(pattern="^(admin|engineer)$")] = None,
     is_active: bool | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 20,
@@ -76,7 +76,7 @@ def set_active(
 @router.get("/assignable", response_model=list[UserSummary], summary="Engineers available for assignment")
 def assignable_users(user: CurrentUser, db: DbSession) -> list[UserSummary]:
     if user.role_names.isdisjoint({RoleName.ADMIN, RoleName.ENGINEER}):
-        raise PermissionDeniedError("Only operational users can assign incidents.")
+        raise PermissionDeniedError("Only administrators and developers can be assigned work.")
     service = UserService(db)
     page = service.list_users(user, is_active=True, page=1, page_size=200)
     return [item for item in page.items if {"admin", "engineer"} & set(item.roles)]

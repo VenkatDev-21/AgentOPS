@@ -83,7 +83,7 @@ def test_login_and_me(client, demo_accounts):
 
 
 def test_login_with_wrong_password_then_lockout(client, demo_accounts):
-    credentials = demo_accounts["viewer"]
+    credentials = demo_accounts["engineer"]
     for _ in range(5):
         response = client.post(
             "/api/v1/auth/login",
@@ -130,8 +130,8 @@ def test_logout_revokes_existing_tokens(client, demo_accounts):
     assert client.get("/api/v1/auth/me", headers=auth_header(fresh["access_token"])).status_code == 200
 
 
-def test_viewer_cannot_change_roles(client, demo_accounts):
-    viewer = login(client, **demo_accounts["viewer"])
+def test_engineer_cannot_change_roles(client, demo_accounts):
+    engineer = login(client, **demo_accounts["engineer"])
     admin = login(client, **demo_accounts["admin"])
 
     users = client.get("/api/v1/users", headers=auth_header(admin["access_token"]))
@@ -141,7 +141,7 @@ def test_viewer_cannot_change_roles(client, demo_accounts):
     response = client.patch(
         f"/api/v1/users/{target_id}/role",
         json={"role": "admin"},
-        headers=auth_header(viewer["access_token"]),
+        headers=auth_header(engineer["access_token"]),
     )
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "permission_denied"
@@ -156,14 +156,14 @@ def test_admin_changes_role_and_guards_last_admin(client, demo_accounts):
     engineer_id = next(u["id"] for u in users if u["email"] == demo_accounts["engineer"]["email"])
 
     promoted = client.patch(
-        f"/api/v1/users/{engineer_id}/role", json={"role": "viewer"}, headers=admin_headers
+        f"/api/v1/users/{engineer_id}/role", json={"role": "admin"}, headers=admin_headers
     )
     assert promoted.status_code == 200
-    assert promoted.json()["roles"] == ["viewer"]
+    assert promoted.json()["roles"] == ["admin"]
 
     # Demoting yourself is refused.
     self_demote = client.patch(
-        f"/api/v1/users/{admin_id}/role", json={"role": "viewer"}, headers=admin_headers
+        f"/api/v1/users/{admin_id}/role", json={"role": "engineer"}, headers=admin_headers
     )
     assert self_demote.status_code == 409
 
@@ -202,20 +202,19 @@ def test_admin_creates_teammate_accounts(client, demo_accounts):
     assert signed_in["user"]["roles"] == ["engineer"]
 
 
-def test_engineer_and_viewer_cannot_create_accounts(client, demo_accounts):
+def test_engineer_cannot_create_accounts(client, demo_accounts):
     payload = {
         "email": "sneaky@agentops.dev",
         "full_name": "Sneaky User",
         "password": "Engineer@12345",
         "role": "admin",
     }
-    for role in ("engineer", "viewer"):
-        tokens = login(client, **demo_accounts[role])
-        response = client.post(
-            "/api/v1/users", json=payload, headers=auth_header(tokens["access_token"])
-        )
-        assert response.status_code == 403
-        assert response.json()["error"]["code"] == "permission_denied"
+    tokens = login(client, **demo_accounts["engineer"])
+    response = client.post(
+        "/api/v1/users", json=payload, headers=auth_header(tokens["access_token"])
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "permission_denied"
 
 
 def test_user_list_filters(client, demo_accounts):

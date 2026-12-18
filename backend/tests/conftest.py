@@ -57,7 +57,7 @@ def client() -> Iterator[TestClient]:
 
 @pytest.fixture
 def demo_accounts(db: Session) -> dict[str, dict[str, str]]:
-    """Create the three demo accounts and return their credentials."""
+    """Create the demo admin and developer accounts and return their credentials."""
     seed_identity(db)
     return {
         demo.role: {"email": demo.email, "password": demo.password} for demo in DEMO_USERS
